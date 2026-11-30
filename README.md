@@ -30,3 +30,33 @@ pixi add hb-data-type-primitives
 ```python
 import data_type_primitives
 ```
+
+## TAPE format
+
+`data_type_primitives.tape` defines `hb-tape`, a JSON-lines market-data recording format
+(stdlib + pydantic only).
+
+- **File**: one JSON object per line, UTF-8. Paths ending in `.gz` are gzip-compressed.
+- **Line 1** is the header: `{"kind":"header","format":"hb-tape","version":1,"minor":0,"created_ts_ns":...,
+  "recorder":...,"venue":...,"trading_pair":...,"delta_semantics":"absolute","extra":{}}`. Readers reject a
+  missing header, another `format`, or another major `version`. Unknown fields are ignored, so tapes
+  from a newer `minor` stay readable.
+- **Data records** (discriminated by `kind`): `book_snapshot`, `book_delta`, `quote`, `trade`. Common
+  fields: `venue`, `trading_pair`, `recv_ts_ns`, `exch_ts_ns` (optional), `seq`, `venue_seq` (optional).
+- **Units**: all timestamps are integer nanoseconds since the Unix epoch (`recv_ts_ns` is local receive
+  time). `seq` is recorder-assigned and monotonic per `(venue, trading_pair, kind)`; `venue_seq` is the
+  venue's own update id. Prices and sizes are Decimals encoded as JSON strings, never floats. `side` is
+  `"BUY"` or `"SELL"`.
+- **Delta semantics**: `book_delta` quantities are ABSOLUTE sizes at a price level; `0` deletes the level.
+- **Gaps**: `TapeReader(path).read(emit_gaps=True)` and `merge_tapes(..., emit_gaps=True)` yield a
+  `TapeGap` marker immediately before the record that revealed a `seq`, `venue_seq` or `out_of_order`
+  gap; `scan_gaps(path)` returns the same findings as a `GapReport`.
+
+```python
+from data_type_primitives.tape import TapeReader, TapeWriter, merge_tapes
+
+with TapeWriter("btc.jsonl.gz") as writer:
+    writer.write(record)
+for record in TapeReader("btc.jsonl.gz", trusted=True):  # trusted skips validation
+    ...
+```

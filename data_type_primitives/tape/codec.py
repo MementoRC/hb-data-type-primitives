@@ -1,0 +1,103 @@
+"""Line codec and writer for hb-tape files (hb-data-type-primitives#81)."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, TextIO
+
+from pydantic import TypeAdapter
+
+from data_type_primitives.tape.records import TapeHeader, TapeRecord
+
+if TYPE_CHECKING:
+    from types import TracebackType
+    from typing import Self
+
+    from data_type_primitives.tape.records import StreamKey
+
+_RECORD_ADAPTER: TypeAdapter[TapeRecord] = TypeAdapter(TapeRecord)
+
+
+class TapeFormatError(ValueError):
+    """The tape is malformed or has an unsupported format or version."""
+
+
+def encode_record(record: TapeHeader | TapeRecord) -> str:
+    """Encode a header or record as one compact JSON line (no trailing newline)."""
+    return record.model_dump_json()
+
+
+def decode_obj(obj: object) -> TapeHeader | TapeRecord:
+    """Validate an already-parsed JSON object into a header or record."""
+    if isinstance(obj, dict) and obj.get("kind") == "header":
+        return TapeHeader.model_validate(obj)
+    return _RECORD_ADAPTER.validate_python(obj)
+
+
+def decode_line(line: str) -> TapeHeader | TapeRecord:
+    """Decode one JSON line into a header or a data record (fully validated)."""
+    return decode_obj(json.loads(line))
+
+
+def open_tape(path: str | Path, mode: Literal["rt", "wt"] = "rt") -> TextIO:
+    """Open a tape as a UTF-8 text stream; gzip when the path ends with ``.gz``."""
+    target = Path(path)
+    if target.suffix == ".gz":
+        return gzip.open(target, mode, encoding="utf-8", newline="\n")
+    return target.open(mode, encoding="utf-8", newline="\n")
+
+
+class TapeWriter:
+    """Context manager that writes a tape: header first, then one line per record.
+
+    Args:
+        path: Output path; ``.gz`` suffix selects gzip.
+        header: Header to write; defaults to ``TapeHeader(created_ts_ns=time.time_ns())``.
+        check_seq: Raise ``ValueError`` when a record's ``seq`` is not greater than the previous
+            one of the same ``(venue, trading_pair, kind)`` stream.
+    """
+
+    def __init__(
+        self, path: str | Path, header: TapeHeader | None = None, *, check_seq: bool = True
+    ) -> None:
+        self._path = Path(path)
+        self.header = header if header is not None else TapeHeader(created_ts_ns=time.time_ns())
+        self._check_seq = check_seq
+        self._last_seq: dict[StreamKey, int] = {}
+        self._fh: TextIO | None = None
+
+    def __enter__(self) -> Self:
+        self._fh = open_tape(self._path, "wt")
+        self._fh.write(encode_record(self.header) + "\n")
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def write(self, record: TapeRecord) -> None:
+        """Append one record."""
+        if self._fh is None:
+            msg = "TapeWriter is not open; use it as a context manager"
+            raise ValueError(msg)
+        if self._check_seq:
+            key = record.stream_key
+            last = self._last_seq.get(key)
+            if last is not None and record.seq <= last:
+                msg = f"non-increasing seq {record.seq} after {last} for stream {key}"
+                raise ValueError(msg)
+            self._last_seq[key] = record.seq
+        self._fh.write(encode_record(record) + "\n")
+
+    def close(self) -> None:
+        """Close the underlying file (idempotent)."""
+        if self._fh is not None:
+            self._fh.close()
+            self._fh = None
