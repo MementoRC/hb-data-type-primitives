@@ -12,7 +12,14 @@ newer minor version of the format.
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 
 from data_type_primitives.common import TradeType
 from data_type_primitives.order_book import OrderBookEntry, OrderBookSnapshot
@@ -67,6 +74,39 @@ class TapeHeader(BaseModel):
     """Book deltas carry the absolute size at a price level (0 deletes the level)."""
     extra: dict[str, str] = Field(default_factory=dict)
 
+    @field_validator("version")
+    @classmethod
+    def _check_version(cls, value: int) -> int:
+        if value != SUPPORTED_VERSION:
+            msg = f"unsupported tape major version {value!r} (supported: {SUPPORTED_VERSION})"
+            raise ValueError(msg)
+        return value
+
+
+def _reject_float(value: object) -> object:
+    """Refuse binary floats: only ``Decimal``, ``str`` and ``int`` carry exact values."""
+    if isinstance(value, float):
+        msg = "float input rejected; use Decimal, str or int"
+        raise ValueError(msg)  # noqa: TRY004
+    return value
+
+
+def _reject_float_levels(value: object) -> object:
+    """Refuse float ``price``/``quantity`` in raw (dict or sequence) level input."""
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, dict):
+                _reject_float(item.get("price"))
+                _reject_float(item.get("quantity"))
+    return value
+
+
+def _check_levels(levels: tuple[OrderBookEntry, ...], *, allow_zero: bool) -> None:
+    for level in levels:
+        if level.quantity < 0 or (level.quantity == 0 and not allow_zero):
+            msg = f"invalid level quantity {level.quantity} at price {level.price}"
+            raise ValueError(msg)
+
 
 class _TapeData(BaseModel):
     """Fields common to every data record."""
@@ -91,11 +131,28 @@ class _TapeData(BaseModel):
 
 
 class BookSnapshotRecord(_TapeData):
-    """Full order book image. ``bids``/``asks`` are best-first."""
+    """Full order book image. ``bids``/``asks`` are best-first.
+
+    Validation: bids strictly descending in price, asks strictly ascending, every level quantity
+    strictly positive (a snapshot lists only resting levels).
+    """
 
     kind: Literal["book_snapshot"] = "book_snapshot"
     bids: tuple[OrderBookEntry, ...]
     asks: tuple[OrderBookEntry, ...]
+
+    _no_float_levels = field_validator("bids", "asks", mode="before")(_reject_float_levels)
+
+    @model_validator(mode="after")
+    def _check_book(self) -> Self:
+        for side, descending in ((self.bids, True), (self.asks, False)):
+            _check_levels(side, allow_zero=False)
+            for prev, cur in zip(side, side[1:], strict=False):
+                if (prev.price <= cur.price) if descending else (prev.price >= cur.price):
+                    order = "descending" if descending else "ascending"
+                    msg = f"snapshot levels must be strictly {order} by price (best-first)"
+                    raise ValueError(msg)
+        return self
 
     def to_order_book_snapshot(self) -> OrderBookSnapshot:
         """Convert to ``OrderBookSnapshot``.
@@ -142,15 +199,35 @@ class BookDeltaRecord(_TapeData):
     bids: tuple[OrderBookEntry, ...] = ()
     asks: tuple[OrderBookEntry, ...] = ()
 
+    _no_float_levels = field_validator("bids", "asks", mode="before")(_reject_float_levels)
+
+    @model_validator(mode="after")
+    def _check_quantities(self) -> Self:
+        _check_levels(self.bids, allow_zero=True)
+        _check_levels(self.asks, allow_zero=True)
+        return self
+
 
 class QuoteRecord(_TapeData):
-    """Top-of-book quote."""
+    """Top-of-book quote. Sizes must be >= 0 (0 means an empty side)."""
 
     kind: Literal["quote"] = "quote"
     bid_price: Decimal
     bid_size: Decimal
     ask_price: Decimal
     ask_size: Decimal
+
+    _no_float = field_validator("bid_price", "bid_size", "ask_price", "ask_size", mode="before")(
+        _reject_float
+    )
+
+    @field_validator("bid_size", "ask_size")
+    @classmethod
+    def _non_negative(cls, value: Decimal) -> Decimal:
+        if value < 0:
+            msg = "size must not be negative"
+            raise ValueError(msg)
+        return value
 
 
 class TradeRecord(_TapeData):
@@ -161,6 +238,16 @@ class TradeRecord(_TapeData):
     size: Decimal
     side: TradeType
     trade_id: str | None = None
+
+    _no_float = field_validator("price", "size", mode="before")(_reject_float)
+
+    @field_validator("size")
+    @classmethod
+    def _non_negative(cls, value: Decimal) -> Decimal:
+        if value < 0:
+            msg = "size must not be negative"
+            raise ValueError(msg)
+        return value
 
     @field_validator("side", mode="before")
     @classmethod

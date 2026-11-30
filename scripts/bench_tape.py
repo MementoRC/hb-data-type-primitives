@@ -79,7 +79,9 @@ def main() -> None:
         for trusted in (False, True):
             reader = TapeReader(path, trusted=trusted)
             elapsed = timeit.timeit(lambda r=reader: sum(1 for _ in r), number=1)
-            print(f"trusted={trusted}: {N / elapsed:,.0f} records/s ({elapsed:.2f}s)")  # noqa: T201
+            label = "trusted-read" if trusted else "validated-read"
+            rate = N / elapsed
+            print(f"{label}: {N} records, {rate:,.0f} records/s")  # noqa: T201
 
 
 if __name__ == "__main__":

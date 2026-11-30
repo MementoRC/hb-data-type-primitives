@@ -8,7 +8,8 @@ Gap rules (one detector, shared by in-band ``TapeGap`` markers and ``GapReport``
   tracked per ``(venue, trading_pair)`` across both kinds. A ``book_delta`` must have
   ``venue_seq`` equal to the previous book record's plus 1, UNLESS a snapshot intervened: a
   snapshot never counts as a gap and re-baselines the sequence to its own ``venue_seq``. A delta
-  with no baseline yet (no preceding book record) is not checked.
+  with no baseline yet (no preceding book record) is not checked. A book record WITHOUT
+  ``venue_seq`` clears the baseline, so no stale value can cause a false gap.
 * ``out_of_order``: a record whose ``recv_ts_ns`` is lower than the highest ``recv_ts_ns`` seen so
   far in its stream. ``expected`` is that highest value.
 
@@ -76,14 +77,14 @@ class _GapDetector:
         self._max_recv: dict[StreamKey, int] = {}
         self._last_book_vseq: dict[tuple[str, str], int] = {}
 
-    def check(self, rec: TapeRecord) -> list[TapeGap]:
+    def check(self, rec: TapeRecord, *, check_recv: bool = True) -> list[TapeGap]:
         key = rec.stream_key
         gaps = [
             gap
             for gap in (
                 self._check_seq(rec, key),
                 self._check_venue_seq(rec),
-                self._check_recv(rec, key),
+                self._check_recv(rec, key) if check_recv else None,
             )
             if gap is not None
         ]
@@ -114,9 +115,14 @@ class _GapDetector:
         return None
 
     def _check_venue_seq(self, rec: TapeRecord) -> TapeGap | None:
-        if rec.venue_seq is None or rec.kind not in ("book_snapshot", "book_delta"):
+        if rec.kind not in ("book_snapshot", "book_delta"):
             return None
         book = (rec.venue, rec.trading_pair)
+        if rec.venue_seq is None:
+            # A book record without venue_seq makes the baseline unknown: drop it so the next
+            # delta is not compared against a stale value.
+            self._last_book_vseq.pop(book, None)
+            return None
         last = self._last_book_vseq.get(book)
         self._last_book_vseq[book] = rec.venue_seq
         if rec.kind == "book_delta" and last is not None and rec.venue_seq != last + 1:
@@ -145,9 +151,13 @@ class GapReport:
     counts: dict[StreamKey, int] = field(default_factory=dict)
     """Number of records per stream."""
     seq_gaps: dict[StreamKey, list[tuple[int | None, int]]] = field(default_factory=dict)
-    """``(expected, got)`` per ``seq`` gap."""
+    """First few ``(expected, got)`` examples per stream (bounded); see ``seq_gap_count``."""
+    seq_gap_count: dict[StreamKey, int] = field(default_factory=dict)
+    """Total number of ``seq`` gaps per stream."""
     venue_seq_gaps: dict[StreamKey, list[tuple[int | None, int]]] = field(default_factory=dict)
-    """``(expected, got)`` per ``venue_seq`` gap, keyed by the ``book_delta`` stream."""
+    """First few ``venue_seq`` ``(expected, got)`` examples (bounded), keyed by stream."""
+    venue_seq_gap_count: dict[StreamKey, int] = field(default_factory=dict)
+    """Total number of ``venue_seq`` gaps per stream."""
     out_of_order_count: dict[StreamKey, int] = field(default_factory=dict)
     out_of_order_examples: dict[StreamKey, list[tuple[int | None, int]]] = field(
         default_factory=dict
@@ -157,7 +167,7 @@ class GapReport:
     @property
     def has_gaps(self) -> bool:
         """True when any gap or out-of-order record was found."""
-        return bool(self.seq_gaps or self.venue_seq_gaps or self.out_of_order_count)
+        return bool(self.seq_gap_count or self.venue_seq_gap_count or self.out_of_order_count)
 
     def add_record(self, rec: TapeRecord) -> None:
         """Count one record."""
@@ -169,9 +179,15 @@ class GapReport:
         key = gap.stream_key
         pair = (gap.expected, gap.got)
         if gap.gap_kind == "seq":
-            self.seq_gaps.setdefault(key, []).append(pair)
+            self.seq_gap_count[key] = self.seq_gap_count.get(key, 0) + 1
+            seq_examples = self.seq_gaps.setdefault(key, [])
+            if len(seq_examples) < _MAX_EXAMPLES:
+                seq_examples.append(pair)
         elif gap.gap_kind == "venue_seq":
-            self.venue_seq_gaps.setdefault(key, []).append(pair)
+            self.venue_seq_gap_count[key] = self.venue_seq_gap_count.get(key, 0) + 1
+            vseq_examples = self.venue_seq_gaps.setdefault(key, [])
+            if len(vseq_examples) < _MAX_EXAMPLES:
+                vseq_examples.append(pair)
         else:
             self.out_of_order_count[key] = self.out_of_order_count.get(key, 0) + 1
             examples = self.out_of_order_examples.setdefault(key, [])
@@ -328,9 +344,36 @@ def scan_gaps(path: str | Path, *, trusted: bool = False) -> GapReport:
     return GapReport.from_stream(TapeReader(path, trusted=trusted).read(emit_gaps=True))
 
 
-def _keyed(reader: TapeReader, index: int) -> Iterator[tuple[int, int, int, TapeRecord]]:
+_Keyed = tuple[int, int, int, "TapeRecord", "int | None"]
+
+
+def _keyed(reader: TapeReader, index: int) -> Iterator[_Keyed]:
+    """Yield merge-keyed records of one input, flagging out-of-order ``recv_ts_ns``.
+
+    ``heapq.merge`` assumes sorted inputs, so a record older than the highest ``recv_ts_ns`` seen
+    in this input is keyed with that highest value (keeping the input non-decreasing) and carries
+    the highest value as its fifth element; in-order records carry ``None``.
+    """
+    highest: int | None = None
     for line_order, rec in enumerate(reader):
-        yield (rec.recv_ts_ns, index, line_order, rec)
+        ts = rec.recv_ts_ns
+        if highest is not None and ts < highest:
+            yield (highest, index, line_order, rec, highest)
+        else:
+            highest = ts
+            yield (ts, index, line_order, rec, None)
+
+
+def _merged_with_gaps(merged: Iterable[_Keyed]) -> Iterator[TapeRecord | TapeGap]:
+    detector = _GapDetector()
+    for _, _, _, rec, late_expected in merged:
+        if late_expected is not None:
+            gaps = detector.check(rec, check_recv=False)
+            gaps.append(_GapDetector._gap(rec, "out_of_order", late_expected, rec.recv_ts_ns))  # noqa: SLF001
+            yield from gaps
+        else:
+            yield from detector.check(rec)
+        yield rec
 
 
 @overload
@@ -350,10 +393,13 @@ def merge_tapes(
 ) -> Iterator[TapeRecord | TapeGap]:
     """Merge tapes by ``recv_ts_ns``; ties break by source order, then line order.
 
-    Each input must itself be ordered by ``recv_ts_ns``. With ``emit_gaps`` gap detection runs on
-    the merged stream, so a ``TapeGap`` precedes the record that revealed it.
+    Each input should itself be ordered by ``recv_ts_ns``. A record older than the highest
+    ``recv_ts_ns`` already seen in its input is merged at that highest value and, with
+    ``emit_gaps``, surfaces as an ``out_of_order`` ``TapeGap``. With ``emit_gaps`` gap detection
+    runs on the merged stream, so a ``TapeGap`` precedes the record that revealed it.
     """
     readers = [s if isinstance(s, TapeReader) else TapeReader(s) for s in sources]
     merged = heapq.merge(*(_keyed(r, i) for i, r in enumerate(readers)), key=lambda t: t[:3])
-    records = (item[3] for item in merged)
-    return _with_gaps(records) if emit_gaps else records
+    if emit_gaps:
+        return _merged_with_gaps(merged)
+    return (item[3] for item in merged)
