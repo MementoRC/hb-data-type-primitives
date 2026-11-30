@@ -117,9 +117,10 @@ class TestWriter:
 
     def test_reopen_truncates(self, tmp_path: Path) -> None:
         path = tmp_path / "t.jsonl"
+        writer = TapeWriter(path)
         for _ in range(2):
-            with TapeWriter(path) as writer:
-                writer.write(quote(1, 10))
+            with writer:
+                writer.write(quote(1, 10))  # same seq again: fresh file, fresh state
         assert len(list(TapeReader(path))) == 1
 
 

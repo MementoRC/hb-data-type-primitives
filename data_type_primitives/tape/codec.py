@@ -54,7 +54,7 @@ class TapeWriter:
     """Context manager that writes a tape: header first, then one line per record.
 
     Every ``__enter__`` creates (truncates) the file and writes a NEW tape; it never appends. The
-    per-stream ``seq`` state is therefore per writer instance and is not carried across reopens.
+    per-stream ``seq`` state is therefore reset on every ``__enter__`` and never carried over.
     A writer is NOT thread-safe: use one writer per thread or task.
 
     Raises:
@@ -88,6 +88,7 @@ class TapeWriter:
             fh.close()
             raise
         self._fh = fh
+        self._last_seq = {}  # new file, fresh per-stream seq state
         return self
 
     def __exit__(
