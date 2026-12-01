@@ -42,6 +42,11 @@ def decode_line(line: str) -> TapeHeader | TapeRecord:
     return decode_obj(json.loads(line))
 
 
+def decode_data_line(line: str) -> TapeRecord:
+    """Decode one JSON data line into a fully validated record (header lines are rejected)."""
+    return _RECORD_ADAPTER.validate_json(line)
+
+
 def open_tape(path: str | Path, mode: Literal["rt", "wt"] = "rt") -> TextIO:
     """Open a tape as a UTF-8 text stream; gzip when the path ends with ``.gz``."""
     target = Path(path)

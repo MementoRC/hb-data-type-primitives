@@ -57,6 +57,6 @@ from data_type_primitives.tape import TapeReader, TapeWriter, merge_tapes
 
 with TapeWriter("btc.jsonl.gz") as writer:
     writer.write(record)
-for record in TapeReader("btc.jsonl.gz", trusted=True):  # trusted skips validation
+for record in TapeReader("btc.jsonl.gz"):  # every record is validated
     ...
 ```

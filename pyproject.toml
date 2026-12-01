@@ -73,6 +73,7 @@ typecheck = "mypy data_type_primitives"
 build = "hatchling build"
 coverage = "pytest tests/ --cov=data_type_primitives --cov-report=term-missing"
 check-conda-first = "python scripts/check_conda_first.py"
+bench-tape = { cmd = "python scripts/bench_tape.py", env = { PYTHONPATH = "." } }
 lint-boundaries = "lint-imports"
 bandit-security = "bandit -c pyproject.toml -r data_type_primitives --severity-level medium --confidence-level medium"
 safety-check = "pip-audit --skip-editable"
