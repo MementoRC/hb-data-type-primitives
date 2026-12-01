@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import gzip
 import json
+import os
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, TextIO, cast
 
@@ -95,7 +97,10 @@ class TapeWriter:
         header: Header to write; defaults to ``TapeHeader(created_ts_ns=time.time_ns())``.
         check_seq: Raise ``ValueError`` when a record's ``seq`` is not greater than the previous
             one of the same ``(venue, trading_pair, kind)`` stream.
-        overwrite: Truncate and replace an existing file instead of raising ``FileExistsError``.
+        overwrite: Replace an existing file instead of raising ``FileExistsError``. The new tape
+            is written to a temp file in the same directory and ``os.replace``d onto the target
+            only when the writer closes cleanly; on any failure (or an exception inside the
+            ``with`` body) the temp file is removed and the prior tape is left intact.
     """
 
     def __init__(
@@ -116,9 +121,25 @@ class TapeWriter:
         self._check_seq = check_seq
         self._last_seq: dict[StreamKey, int] = {}
         self._fh: TextIO | None = None
+        self._tmp: Path | None = None  # overwrite mode: temp file replaced onto the target on close
+
+    def _discard_tmp(self) -> None:
+        tmp, self._tmp = self._tmp, None
+        if tmp is not None:
+            with contextlib.suppress(OSError):
+                tmp.unlink(missing_ok=True)
 
     def __enter__(self) -> Self:
-        fh = open_tape(self._path, "wt" if self._overwrite else "xt")
+        if self._overwrite:
+            # Write to a sibling temp file (same suffix, so .gz is kept) and os.replace it onto the
+            # target only after a successful close: a failed overwrite leaves the prior tape intact.
+            tmp = self._path.with_name(f".{uuid.uuid4().hex}.{self._path.name}")
+            fh = open_tape(tmp, "xt")
+            self._tmp = tmp
+            created = tmp
+        else:
+            fh = open_tape(self._path, "xt")
+            created = self._path
         try:
             fh.write(encode_record(self.header) + "\n")
             fh.flush()  # surface buffered write errors here, inside the cleanup scope
@@ -127,10 +148,10 @@ class TapeWriter:
                 with contextlib.suppress(OSError):  # the original error is the one that matters
                     fh.close()
             finally:
-                if not self._overwrite:
-                    # open_tape("xt") just created it; leave nothing torn behind
-                    with contextlib.suppress(OSError):
-                        self._path.unlink(missing_ok=True)
+                # open_tape("xt") just created it; leave nothing torn behind
+                with contextlib.suppress(OSError):
+                    created.unlink(missing_ok=True)
+                self._tmp = None
             raise
         self._fh = fh
         self._failed = False
@@ -143,7 +164,17 @@ class TapeWriter:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        self.close()
+        if exc_type is None:
+            self.close()
+            return
+        # overwrite: an exception in the body keeps the prior tape (the temp file is dropped)
+        tmp, self._tmp = self._tmp, None
+        try:
+            self.close()
+        finally:
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    tmp.unlink(missing_ok=True)
 
     def write(self, record: TapeRecord) -> None:
         """Append one record."""
@@ -176,13 +207,21 @@ class TapeWriter:
         if fh is not None:
             with contextlib.suppress(OSError):  # the original error is the one that matters
                 fh.close()
+        self._discard_tmp()
 
     def close(self) -> None:
-        """Close the underlying file (idempotent). A close failure marks the writer failed."""
+        """Close the underlying file (idempotent). A close failure marks the writer failed.
+
+        With ``overwrite=True`` the new tape replaces the target only here, after a clean close.
+        """
         fh, self._fh = self._fh, None
         if fh is not None:
             try:
                 fh.close()
+                if self._tmp is not None:
+                    os.replace(self._tmp, self._path)
+                    self._tmp = None
             except BaseException:
                 self._failed = True  # buffered data may not have reached the file
+                self._discard_tmp()
                 raise

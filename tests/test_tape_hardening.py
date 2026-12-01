@@ -246,6 +246,49 @@ def test_gzip_exclusive_and_overwrite(tmp_path: Path) -> None:
     assert len(list(TapeReader(path))) == 1
 
 
+def test_failed_overwrite_header_keeps_prior_tape(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import data_type_primitives.tape.codec as codec
+
+    path = tmp_path / "t.jsonl"
+    _write(path, snapshot(1, 10))
+    before = path.read_bytes()
+
+    def boom(_record: object) -> str:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(codec, "encode_record", boom)
+    with pytest.raises(RuntimeError, match="boom"), TapeWriter(path, overwrite=True):
+        pass
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["t.jsonl"]
+
+
+def test_failed_overwrite_write_keeps_prior_tape(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl.gz"
+    _write(path, snapshot(1, 10))
+    before = path.read_bytes()
+    writer = TapeWriter(path, overwrite=True)
+    with pytest.raises(AttributeError), writer:
+        writer.write(quote(1, 5))
+        writer.write(object())  # type: ignore[arg-type]
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["t.jsonl.gz"]
+
+
+def test_overwrite_not_visible_until_close(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    _write(path, snapshot(1, 10), quote(1, 11))
+    before = path.read_bytes()
+    with TapeWriter(path, overwrite=True) as w:
+        w.write(quote(1, 5))
+        assert path.read_bytes() == before
+    assert len(list(TapeReader(path))) == 1
+    assert [p.name for p in tmp_path.iterdir()] == ["t.jsonl"]
+
+
 def test_failed_header_write_leaves_no_new_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
