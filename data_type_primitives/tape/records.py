@@ -9,6 +9,7 @@ All models ignore unknown keys (``extra="ignore"``) so a reader can consume tape
 newer minor version of the format.
 """
 
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
@@ -100,25 +101,20 @@ def _require_finite(value: Decimal) -> Decimal:
 
 
 def _reject_float_levels(value: object) -> object:
-    """Refuse float or non-finite ``price``/``quantity`` in dict or ``OrderBookEntry`` levels.
+    """Fully revalidate every ``OrderBookEntry`` level (any iterable, generators included).
 
     ``OrderBookEntry`` validates on construction, but instances built with ``model_construct``
-    skip validation, so existing instances are re-checked here.
+    skip validation, so each existing instance is rebuilt (which re-runs every field validator).
+    Dict levels are validated by ``OrderBookEntry`` itself.
     """
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            parts: tuple[object, ...]
-            if isinstance(item, dict):
-                parts = (item.get("price"), item.get("quantity"))
-            elif isinstance(item, OrderBookEntry):
-                parts = (item.price, item.quantity)
-            else:
-                continue
-            for part in parts:
-                _reject_float(part)
-                if isinstance(part, Decimal):
-                    _require_finite(part)
-    return value
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+        return value
+    return tuple(
+        OrderBookEntry(price=item.price, quantity=item.quantity)
+        if isinstance(item, OrderBookEntry)
+        else item
+        for item in value
+    )
 
 
 def _check_levels(levels: tuple[OrderBookEntry, ...], *, allow_zero: bool) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import gzip
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from pydantic import ValidationError
@@ -111,29 +111,109 @@ def test_reader_follows_resolved_path_after_symlink_swap(tmp_path: Path) -> None
     assert len(list(reader)) == 1
 
 
+def test_gzip_detected_by_magic_not_suffix(tmp_path: Path) -> None:
+    gz = tmp_path / "t.jsonl.gz"
+    _write(gz, snapshot(1, 10), quote(1, 11))
+    disguised = tmp_path / "plain_name.jsonl"
+    disguised.write_bytes(gz.read_bytes())
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(gz)
+    assert len(list(TapeReader(disguised))) == 2
+    assert len(list(TapeReader(link))) == 2
+    plain = tmp_path / "plain.jsonl.gz"  # uncompressed content despite the .gz suffix
+    plain.write_bytes(gzip.decompress(gz.read_bytes()))
+    assert len(list(TapeReader(plain))) == 2
+
+
+@pytest.mark.parametrize("limit", [0, -1, -5])
+def test_non_positive_max_line_bytes_rejected(tmp_path: Path, limit: int) -> None:
+    path = tmp_path / "t.jsonl"
+    _write(path, snapshot(1, 10))
+    with pytest.raises(ValueError, match="max_line_bytes"):
+        TapeReader(path, max_line_bytes=limit)
+
+
 # 4. failed writes ---------------------------------------------------------------------------
 
 
-def test_write_failure_marks_writer_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+class _FhProxy:
+    """Writable stand-in for a ``TextIOWrapper`` (whose methods are read-only)."""
+
+    def __init__(
+        self,
+        real: Any,  # noqa: ANN401
+        *,
+        torn_write: bool = False,
+        fail_flush: bool = False,
+        fail_close: bool = False,
+    ) -> None:
+        self._real = real
+        self._torn_write = torn_write
+        self._fail_flush = fail_flush
+        self._fail_close = fail_close
+
+    def write(self, text: str) -> int:
+        if self._torn_write:
+            self._real.write(text[: len(text) // 2])
+            msg = "disk full"
+            raise OSError(msg)
+        return self._real.write(text)
+
+    def flush(self) -> None:
+        if self._fail_flush:
+            msg = "flush failed"
+            raise OSError(msg)
+        self._real.flush()
+
+    def close(self) -> None:
+        self._real.close()
+        if self._fail_close:
+            msg = "close failed"
+            raise OSError(msg)
+
+
+def test_write_failure_marks_writer_failed(tmp_path: Path) -> None:
     path = tmp_path / "t.jsonl"
     with TapeWriter(path) as w:
         w.write(snapshot(1, 10))
-        fh = w._fh  # noqa: SLF001
-        assert fh is not None
-        real_write = fh.write
-
-        def torn(text: str) -> int:
-            real_write(text[: len(text) // 2])
-            msg = "disk full"
-            raise OSError(msg)
-
-        monkeypatch.setattr(fh, "write", torn)
+        assert w._fh is not None  # noqa: SLF001
+        w._fh = _FhProxy(w._fh, torn_write=True)  # type: ignore[assignment]  # noqa: SLF001
         with pytest.raises(OSError, match="disk full"):
             w.write(quote(1, 11))
         with pytest.raises(ValueError, match="failed"):
             w.write(quote(1, 11))
         with pytest.raises(ValueError, match="failed"):
             w.write(quote(2, 12))
+
+
+def test_close_failure_marks_writer_failed_and_clears_handle(tmp_path: Path) -> None:
+    w = TapeWriter(tmp_path / "t.jsonl")
+    w.__enter__()
+    assert w._fh is not None  # noqa: SLF001
+    w._fh = _FhProxy(w._fh, fail_close=True)  # type: ignore[assignment]  # noqa: SLF001
+    with pytest.raises(OSError, match="close failed"):
+        w.close()
+    assert w._fh is None  # noqa: SLF001
+    with pytest.raises(ValueError, match="failed"):
+        w.write(quote(1, 11))
+    w.close()  # idempotent afterwards
+
+
+def test_header_flush_and_close_failure_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import data_type_primitives.tape.codec as codec
+
+    path = tmp_path / "t.jsonl"
+    real_open = codec.open_tape
+    monkeypatch.setattr(
+        codec,
+        "open_tape",
+        lambda p, mode="rt": _FhProxy(real_open(p, mode), fail_flush=True, fail_close=True),
+    )
+    with pytest.raises(OSError, match="flush failed"), TapeWriter(path):
+        pass
+    assert not path.exists()
 
 
 # 5. overwrite protection --------------------------------------------------------------------
@@ -195,11 +275,30 @@ def test_order_book_entry_rejects_float(field: str) -> None:
 
 
 def test_snapshot_adapter_rejects_float_levels() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match="float input rejected"):
         OrderBookSnapshot(
             timestamp=1,
-            bids=[OrderBookEntry(price=0.1, quantity=1)],  # type: ignore[arg-type]
+            bids=[{"price": 0.1, "quantity": 1}],  # type: ignore[list-item]
             asks=[],
+        )
+
+
+def test_snapshot_rejects_model_construct_levels() -> None:
+    bad = OrderBookEntry.model_construct(price=Decimal("NaN"), quantity=Decimal(1))
+    with pytest.raises(ValidationError, match="finite"):
+        OrderBookSnapshot(timestamp=1, bids=[bad], asks=[])
+
+
+def test_record_rejects_generator_of_bad_levels() -> None:
+    bad = OrderBookEntry.model_construct(price="oops", quantity=Decimal(1))
+    with pytest.raises(ValidationError):
+        BookSnapshotRecord(
+            venue=VENUE,
+            trading_pair=PAIR,
+            recv_ts_ns=1,
+            seq=1,
+            bids=(b for b in (bad,)),  # type: ignore[arg-type]
+            asks=(),
         )
 
 

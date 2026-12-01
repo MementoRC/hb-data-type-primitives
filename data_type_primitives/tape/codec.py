@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from data_type_primitives.tape.records import StreamKey
 
 _RECORD_ADAPTER: TypeAdapter[TapeRecord] = TypeAdapter(TapeRecord)
+_GZIP_MAGIC = b"\x1f\x8b"
 
 
 class TapeFormatError(ValueError):
@@ -57,11 +58,19 @@ def open_tape(path: str | Path, mode: Literal["rt", "wt", "xt"] = "rt") -> TextI
 
 
 def open_tape_bytes(path: str | Path) -> BinaryIO:
-    """Open a tape for binary reading; gzip when the path ends with ``.gz``."""
+    """Open a tape for binary reading; gzip is detected by its 0x1f 0x8b magic, not the suffix."""
     target = Path(path)
-    if target.suffix == ".gz":
+    raw = target.open("rb")
+    try:
+        magic = raw.read(2)
+        raw.seek(0)
+    except BaseException:
+        raw.close()
+        raise
+    if magic == _GZIP_MAGIC:
+        raw.close()
         return cast("BinaryIO", gzip.open(target, "rb"))
-    return target.open("rb")
+    return raw
 
 
 class TapeWriter:
@@ -112,10 +121,16 @@ class TapeWriter:
         fh = open_tape(self._path, "wt" if self._overwrite else "xt")
         try:
             fh.write(encode_record(self.header) + "\n")
+            fh.flush()  # surface buffered write errors here, inside the cleanup scope
         except BaseException:
-            fh.close()
-            if not self._overwrite:
-                self._path.unlink(missing_ok=True)  # we created it; leave nothing torn behind
+            try:
+                with contextlib.suppress(OSError):  # the original error is the one that matters
+                    fh.close()
+            finally:
+                if not self._overwrite:
+                    # open_tape("xt") just created it; leave nothing torn behind
+                    with contextlib.suppress(OSError):
+                        self._path.unlink(missing_ok=True)
             raise
         self._fh = fh
         self._failed = False
@@ -163,7 +178,11 @@ class TapeWriter:
                 fh.close()
 
     def close(self) -> None:
-        """Close the underlying file (idempotent)."""
-        if self._fh is not None:
-            self._fh.close()
-            self._fh = None
+        """Close the underlying file (idempotent). A close failure marks the writer failed."""
+        fh, self._fh = self._fh, None
+        if fh is not None:
+            try:
+                fh.close()
+            except BaseException:
+                self._failed = True  # buffered data may not have reached the file
+                raise

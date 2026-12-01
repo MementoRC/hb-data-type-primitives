@@ -250,9 +250,9 @@ class TapeReader:
     whose header was validated even if the original path is later replaced (e.g. a swapped symlink).
 
     Args:
-        path: Tape path; ``.gz`` suffix selects gzip.
+        path: Tape path; gzip is detected by content (magic bytes), not by suffix.
         max_line_bytes: Maximum length in bytes of one line (header or record), newline
-            included. Defaults to ``MAX_LINE_BYTES``.
+            included; must be positive. Defaults to ``MAX_LINE_BYTES``.
 
     Raises:
         TapeFormatError: header missing, wrong ``format``, or major ``version`` != 1; a line
@@ -260,6 +260,9 @@ class TapeReader:
     """
 
     def __init__(self, path: str | Path, *, max_line_bytes: int = MAX_LINE_BYTES) -> None:
+        if max_line_bytes < 1:
+            msg = f"max_line_bytes must be positive, got {max_line_bytes}"
+            raise ValueError(msg)
         self._path = Path(path).resolve()
         self._max_line_bytes = max_line_bytes
         self.header = _read_header(self._path, max_line_bytes)

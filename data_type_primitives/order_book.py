@@ -16,6 +16,7 @@ tuple ``__hash__``); see docs/divergences.md.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal  # noqa: TC003
 from enum import Enum
@@ -66,6 +67,19 @@ class OrderBookSnapshot(BaseModel):
     """Unix timestamp in milliseconds."""
     bids: list[OrderBookEntry]
     asks: list[OrderBookEntry]
+
+    @field_validator("bids", "asks", mode="before")
+    @classmethod
+    def _revalidate_levels(cls, value: object) -> object:
+        """Rebuild existing entries so ``model_construct`` instances cannot skip validation."""
+        if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+            return value
+        return [
+            OrderBookEntry(price=item.price, quantity=item.quantity)
+            if isinstance(item, OrderBookEntry)
+            else item
+            for item in value
+        ]
 
     @property
     def best_bid(self) -> Decimal:
