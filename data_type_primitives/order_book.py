@@ -59,14 +59,19 @@ class OrderBookSnapshot(BaseModel):
     """Immutable snapshot of an order book at a point in time.
 
     Bids and asks are ordered best-first (highest bid first, lowest ask first).
+
+    ``bids`` and ``asks`` are stored as tuples so the frozen snapshot is deeply immutable:
+    lists passed in are coerced to tuples, and ``snap.bids.append(...)`` raises. Code that
+    compared ``snap.bids == []`` must compare against ``()`` (or use ``not snap.bids``).
+    JSON output is still an array.
     """
 
     model_config = ConfigDict(frozen=True)
 
     timestamp: int
     """Unix timestamp in milliseconds."""
-    bids: list[OrderBookEntry]
-    asks: list[OrderBookEntry]
+    bids: tuple[OrderBookEntry, ...]
+    asks: tuple[OrderBookEntry, ...]
 
     @field_validator("bids", "asks", mode="before")
     @classmethod
@@ -74,12 +79,12 @@ class OrderBookSnapshot(BaseModel):
         """Rebuild existing entries so ``model_construct`` instances cannot skip validation."""
         if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
             return value
-        return [
+        return tuple(
             OrderBookEntry(price=item.price, quantity=item.quantity)
             if isinstance(item, OrderBookEntry)
             else item
             for item in value
-        ]
+        )
 
     @property
     def best_bid(self) -> Decimal:

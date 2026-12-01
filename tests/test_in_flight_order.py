@@ -665,3 +665,59 @@ def test_set_limit_order_factory_none_restores_default() -> None:
     data_type_primitives.set_limit_order_factory(None)
 
     assert isinstance(_make_order().to_limit_order(), LimitOrder)
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core is last-write-wins; terminal states are sticky here
+@pytest.mark.parametrize("terminal", [OrderState.FILLED, OrderState.CANCELED, OrderState.FAILED])
+@pytest.mark.parametrize(
+    "stale", [OrderState.OPEN, OrderState.PARTIALLY_FILLED, OrderState.PENDING_CANCEL]
+)
+def test_terminal_state_ignores_non_terminal_update(
+    terminal: OrderState, stale: OrderState, caplog: pytest.LogCaptureFixture
+) -> None:
+    order = _make_order()
+    assert order.update_with_order_update(_order_update(terminal)) is True
+    stamp = order.last_update_timestamp
+    late = OrderUpdate("ETH-USDT", 9_999_999.0, stale, "OID-1")
+    with caplog.at_level(logging.DEBUG, logger=in_flight_order.__name__):
+        assert order.update_with_order_update(late) is False
+    assert order.current_state == terminal
+    assert order.last_update_timestamp == stamp
+    assert any("terminal" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.unit
+@pytest.mark.divergence
+def test_terminal_to_terminal_update_still_applies() -> None:
+    order = _make_order()
+    order.update_with_order_update(_order_update(OrderState.CANCELED))
+    late = OrderUpdate("ETH-USDT", 1_000_009.0, OrderState.FILLED, "OID-1")
+    assert order.update_with_order_update(late) is True
+    assert order.current_state == OrderState.FILLED
+
+
+@pytest.mark.unit
+def test_filled_order_still_processes_trade_fills() -> None:
+    order = _make_order(amount=Decimal("2"))
+    order.update_with_order_update(_order_update(OrderState.FILLED))
+    assert order.update_with_trade_update(_trade_update("T1")) is True
+    assert order.executed_amount_base == Decimal("1.0")
+
+
+@pytest.mark.unit
+def test_from_json_preserves_subclass_type() -> None:
+    order = PerpetualDerivativeInFlightOrder(
+        client_order_id="OID-P",
+        trading_pair="ETH-USDT",
+        order_type=OrderType.LIMIT,
+        trade_type=TradeType.BUY,
+        amount=Decimal("1"),
+        creation_timestamp=1_000_000.0,
+        price=Decimal("2000"),
+        position=PositionAction.OPEN,
+    )
+    restored = PerpetualDerivativeInFlightOrder.from_json(order.to_json())
+    assert type(restored) is PerpetualDerivativeInFlightOrder
+    assert restored == order
+    assert type(InFlightOrder.from_json(order.to_json())) is InFlightOrder

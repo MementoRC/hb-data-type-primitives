@@ -48,8 +48,27 @@ class TestOrderBookSnapshot:
 
     def test_empty_book(self) -> None:
         snap = OrderBookSnapshot(timestamp=0, bids=[], asks=[])
-        assert snap.bids == []
-        assert snap.asks == []
+        assert snap.bids == ()
+        assert snap.asks == ()
+
+    def test_levels_are_immutable_tuples(self) -> None:
+        entry = OrderBookEntry(price=Decimal("99"), quantity=Decimal("10"))
+        snap = OrderBookSnapshot(timestamp=0, bids=[entry], asks=[entry])
+        assert isinstance(snap.bids, tuple)
+        assert isinstance(snap.asks, tuple)
+        with pytest.raises(AttributeError):
+            snap.bids.append(entry)  # type: ignore[attr-defined]
+        with pytest.raises(TypeError):
+            snap.asks[0] = entry  # type: ignore[index]
+
+    def test_levels_serialize_as_json_array_and_round_trip(self) -> None:
+        entry = OrderBookEntry(price=Decimal("99"), quantity=Decimal("10"))
+        snap = OrderBookSnapshot(timestamp=1, bids=[entry], asks=[])
+        dumped = snap.model_dump(mode="json")
+        assert dumped["bids"] == [{"price": "99", "quantity": "10"}]
+        assert dumped["asks"] == []
+        assert '"bids":[{' in snap.model_dump_json()
+        assert OrderBookSnapshot.model_validate_json(snap.model_dump_json()) == snap
 
     def test_best_bid_ask(self) -> None:
         snap = OrderBookSnapshot(

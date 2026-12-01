@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable
 from decimal import Decimal
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Self
 
 from .common import OrderType, PositionAction, TradeType
 from .limit_order import LimitOrder
@@ -42,6 +42,9 @@ class OrderState(Enum):
     CREATED = 9
     COMPLETED = 10
     UNKNOWN = 11  # dtp-only addition (see docs/divergences.md)
+
+
+TERMINAL_STATES = frozenset({OrderState.CANCELED, OrderState.FILLED, OrderState.FAILED})
 
 
 class OrderUpdate(NamedTuple):
@@ -192,10 +195,7 @@ class InFlightOrder:
 
     @property
     def is_done(self) -> bool:
-        return (
-            self.current_state in {OrderState.CANCELED, OrderState.FILLED, OrderState.FAILED}
-            or self.executed_amount_base >= self.amount
-        )
+        return self.current_state in TERMINAL_STATES or self.executed_amount_base >= self.amount
 
     @property
     def is_filled(self) -> bool:
@@ -223,13 +223,14 @@ class InFlightOrder:
         return executed_value / total_base_amount
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> "InFlightOrder":
+    def from_json(cls, data: dict[str, Any]) -> Self:
         """
-        Initialize an InFlightOrder using a JSON object
+        Initialize an InFlightOrder (or the subclass it is called on) using a JSON object.
+        Subclasses must accept the base constructor kwargs.
         :param data: JSON data
         :return: Formatted InFlightOrder
         """
-        order = InFlightOrder(
+        order = cls(
             client_order_id=data["client_order_id"],
             trading_pair=data["trading_pair"],
             order_type=getattr(OrderType, data["order_type"]),
@@ -346,6 +347,13 @@ class InFlightOrder:
             order_update.exchange_order_id is not None
             and order_update.exchange_order_id == self.exchange_order_id
         ):
+            return False
+
+        if self.current_state in TERMINAL_STATES and order_update.new_state not in TERMINAL_STATES:
+            _logger.debug(
+                f"Ignoring {order_update.new_state.name} update for {self.client_order_id}: "
+                f"order is already in terminal state {self.current_state.name}."
+            )
             return False
 
         prev_data = (self.exchange_order_id, self.current_state)

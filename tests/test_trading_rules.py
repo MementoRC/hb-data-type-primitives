@@ -49,6 +49,49 @@ class TestTradingRules:
         assert isinstance(rules.min_order_size, Decimal)
         assert rules.min_order_size == Decimal("0.001")
 
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "min_order_size",
+            "max_order_size",
+            "min_price_increment",
+            "min_base_amount_increment",
+            "min_notional_size",
+        ],
+    )
+    def test_rejects_negative_values(self, field):
+        with pytest.raises(ValueError, match="must not be negative"):
+            TradingRules(trading_pair="BTC-USDT", **{field: Decimal("-1")})
+
+    def test_rejects_max_below_min(self):
+        with pytest.raises(ValueError, match="max_order_size"):
+            TradingRules(
+                trading_pair="BTC-USDT",
+                min_order_size=Decimal("10"),
+                max_order_size=Decimal("1"),
+            )
+
+    def test_accepts_zero_and_equal_min_max(self):
+        rules = TradingRules(
+            trading_pair="BTC-USDT",
+            min_order_size=Decimal("5"),
+            max_order_size=Decimal("5"),
+        )
+        assert rules.max_order_size == rules.min_order_size
+        zero_max = TradingRules(trading_pair="BTC-USDT", max_order_size=Decimal("0"))
+        assert zero_max.max_order_size == 0
+
+    def test_typical_exchange_payload(self):
+        rules = TradingRules(
+            trading_pair="BTC-USDT",
+            min_order_size="0.00001",
+            max_order_size="9000",
+            min_price_increment="0.01",
+            min_base_amount_increment="0.00001",
+            min_notional_size="5",
+        )
+        assert rules.max_order_size == Decimal("9000")
+
     def test_max_order_size_none_default(self):
         rules = TradingRules(trading_pair="BTC-USDT")
         assert rules.max_order_size is None
