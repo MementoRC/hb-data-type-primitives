@@ -91,13 +91,33 @@ def _reject_float(value: object) -> object:
     return value
 
 
+def _require_finite(value: Decimal) -> Decimal:
+    """Refuse NaN, sNaN and +/-Infinity."""
+    if not value.is_finite():
+        msg = f"value must be finite, got {value}"
+        raise ValueError(msg)
+    return value
+
+
 def _reject_float_levels(value: object) -> object:
-    """Refuse float ``price``/``quantity`` in raw (dict or sequence) level input."""
+    """Refuse float or non-finite ``price``/``quantity`` in dict or ``OrderBookEntry`` levels.
+
+    ``OrderBookEntry`` validates on construction, but instances built with ``model_construct``
+    skip validation, so existing instances are re-checked here.
+    """
     if isinstance(value, (list, tuple)):
         for item in value:
+            parts: tuple[object, ...]
             if isinstance(item, dict):
-                _reject_float(item.get("price"))
-                _reject_float(item.get("quantity"))
+                parts = (item.get("price"), item.get("quantity"))
+            elif isinstance(item, OrderBookEntry):
+                parts = (item.price, item.quantity)
+            else:
+                continue
+            for part in parts:
+                _reject_float(part)
+                if isinstance(part, Decimal):
+                    _require_finite(part)
     return value
 
 
@@ -220,6 +240,7 @@ class QuoteRecord(_TapeData):
     _no_float = field_validator("bid_price", "bid_size", "ask_price", "ask_size", mode="before")(
         _reject_float
     )
+    _finite = field_validator("bid_price", "bid_size", "ask_price", "ask_size")(_require_finite)
 
     @field_validator("bid_size", "ask_size")
     @classmethod
@@ -240,6 +261,7 @@ class TradeRecord(_TapeData):
     trade_id: str | None = None
 
     _no_float = field_validator("price", "size", mode="before")(_reject_float)
+    _finite = field_validator("price", "size")(_require_finite)
 
     @field_validator("size")
     @classmethod

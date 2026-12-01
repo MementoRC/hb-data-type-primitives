@@ -24,15 +24,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 
-from data_type_primitives.tape.codec import TapeFormatError, decode_data_line, open_tape
+from data_type_primitives.tape.codec import TapeFormatError, decode_data_line, open_tape_bytes
 from data_type_primitives.tape.records import FORMAT_NAME, SUPPORTED_VERSION, TapeHeader
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
+    from typing import BinaryIO
 
     from data_type_primitives.tape.records import StreamKey, TapeRecord
 
 _MAX_EXAMPLES = 5
+
+MAX_LINE_BYTES = 16 * 1024 * 1024
+"""Default maximum length of one tape line; override with ``TapeReader(max_line_bytes=...)``."""
 
 
 @dataclass(frozen=True)
@@ -193,9 +197,26 @@ class GapReport:
         return report
 
 
-def _read_header(path: Path) -> TapeHeader:
-    with open_tape(path) as fh:
-        line = fh.readline()
+def _read_line(fh: BinaryIO, path: Path, lineno: int, max_line_bytes: int) -> str:
+    """Read one line of at most ``max_line_bytes`` bytes and decode it; ``""`` means EOF.
+
+    Raises:
+        TapeFormatError: the line is longer than the limit or is not valid UTF-8.
+    """
+    raw = fh.readline(max_line_bytes + 1)
+    if len(raw) > max_line_bytes:
+        msg = f"{path}:{lineno}: line exceeds maximum length of {max_line_bytes} bytes"
+        raise TapeFormatError(msg)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        msg = f"{path}:{lineno}: invalid UTF-8: {exc}"
+        raise TapeFormatError(msg) from exc
+
+
+def _read_header(path: Path, max_line_bytes: int = MAX_LINE_BYTES) -> TapeHeader:
+    with open_tape_bytes(path) as fh:
+        line = _read_line(fh, path, 1, max_line_bytes)
     if not line.strip():
         msg = f"{path}: missing tape header"
         raise TapeFormatError(msg)
@@ -225,16 +246,28 @@ class TapeReader:
 
     Every data record is fully validated.
 
+    The path is resolved once at construction and kept read-only, so iteration reads the file
+    whose header was validated even if the original path is later replaced (e.g. a swapped symlink).
+
     Args:
         path: Tape path; ``.gz`` suffix selects gzip.
+        max_line_bytes: Maximum length in bytes of one line (header or record), newline
+            included. Defaults to ``MAX_LINE_BYTES``.
 
     Raises:
-        TapeFormatError: header missing, wrong ``format``, or major ``version`` != 1.
+        TapeFormatError: header missing, wrong ``format``, or major ``version`` != 1; a line
+            longer than ``max_line_bytes``; or invalid UTF-8.
     """
 
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
-        self.header = _read_header(self.path)
+    def __init__(self, path: str | Path, *, max_line_bytes: int = MAX_LINE_BYTES) -> None:
+        self._path = Path(path).resolve()
+        self._max_line_bytes = max_line_bytes
+        self.header = _read_header(self._path, max_line_bytes)
+
+    @property
+    def path(self) -> Path:
+        """Resolved tape path, fixed at construction."""
+        return self._path
 
     def __iter__(self) -> Iterator[TapeRecord]:
         return self._records()
@@ -251,9 +284,11 @@ class TapeReader:
         return _with_gaps(records) if emit_gaps else records
 
     def _records(self) -> Iterator[TapeRecord]:
-        with open_tape(self.path) as fh:
-            fh.readline()
-            for lineno, line in enumerate(fh, start=2):
+        with open_tape_bytes(self._path) as fh:
+            _read_line(fh, self._path, 1, self._max_line_bytes)
+            lineno = 1
+            while line := _read_line(fh, self._path, lineno + 1, self._max_line_bytes):
+                lineno += 1
                 text = line.strip()
                 if not text:
                     continue

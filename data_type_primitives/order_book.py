@@ -22,16 +22,36 @@ from enum import Enum
 from functools import total_ordering
 from typing import Any, NamedTuple
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 class OrderBookEntry(BaseModel):
-    """Single price/quantity level in an order book."""
+    """Single price/quantity level in an order book.
+
+    ``price`` and ``quantity`` must be finite (NaN, sNaN and +/-Infinity are rejected) and binary
+    ``float`` input is rejected; use ``Decimal``, ``str`` or ``int``.
+    """
 
     model_config = ConfigDict(frozen=True)
 
     price: Decimal
     quantity: Decimal
+
+    @field_validator("price", "quantity", mode="before")
+    @classmethod
+    def _reject_float(cls, value: object) -> object:
+        if isinstance(value, float):
+            msg = "float input rejected; use Decimal, str or int"
+            raise ValueError(msg)  # noqa: TRY004
+        return value
+
+    @field_validator("price", "quantity")
+    @classmethod
+    def _finite(cls, value: Decimal) -> Decimal:
+        if not value.is_finite():
+            msg = f"value must be finite, got {value}"
+            raise ValueError(msg)
+        return value
 
 
 class OrderBookSnapshot(BaseModel):
