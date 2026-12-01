@@ -154,6 +154,45 @@ def test_grouped_set_dict_pydantic_validation() -> None:
 
 
 @pytest.mark.unit
+def test_market_dict_schema_validates_keys_and_members_as_str() -> None:
+    from pydantic import TypeAdapter, ValidationError
+
+    adapter = TypeAdapter(MarketDict)
+    ok = adapter.validate_python({"binance": ["BTC-USDT", "ETH-USDT"]})
+    assert isinstance(ok, GroupedSetDict)
+    assert ok == {"binance": {"BTC-USDT", "ETH-USDT"}}
+    with pytest.raises(ValidationError):
+        adapter.validate_python({1: [2]})
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"binance": [2]})
+    with pytest.raises(ValidationError):
+        adapter.validate_python({1: ["BTC-USDT"]})
+
+
+@pytest.mark.unit
+def test_market_dict_json_round_trip_is_stable() -> None:
+    from pydantic import TypeAdapter
+
+    adapter = TypeAdapter(MarketDict)
+    original = adapter.validate_python({"binance": ["BTC-USDT"], "kraken": ["ETH-USD"]})
+    restored = adapter.validate_json(adapter.dump_json(original))
+    assert isinstance(restored, GroupedSetDict)
+    assert restored == original
+
+
+@pytest.mark.unit
+def test_grouped_set_dict_schema_follows_generic_args() -> None:
+    from pydantic import TypeAdapter, ValidationError
+
+    adapter = TypeAdapter(GroupedSetDict[str, int])
+    assert adapter.validate_python({"a": [1, 2]}) == {"a": {1, 2}}
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"a": ["x"]})
+    # unparametrized stays permissive
+    assert TypeAdapter(GroupedSetDict).validate_python({1: [2]}) == {1: {2}}
+
+
+@pytest.mark.unit
 def test_lazy_dict_without_factory_raises_key_error() -> None:
     d: LazyDict[str, int] = LazyDict()
     with pytest.raises(KeyError, match="no default value factory"):

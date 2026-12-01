@@ -32,6 +32,36 @@ def test_to_decimal_accepts_valid() -> None:
     assert to_decimal(2) == Decimal(2)
 
 
+class _FormattedDecimal(Decimal):
+    def __str__(self) -> str:
+        return f"${super().__str__()} USD"
+
+
+def test_to_decimal_converts_decimal_subclass_without_parsing_its_str() -> None:
+    result = to_decimal(_FormattedDecimal("1.5"))
+    assert result == Decimal("1.5")
+    assert type(result) is Decimal
+
+
+def test_to_decimal_plain_decimal_returned_as_is() -> None:
+    value = Decimal("1.50")
+    assert to_decimal(value) is value
+
+
+def test_to_decimal_huge_int_beyond_str_digit_limit() -> None:
+    huge = 10**5000
+    assert to_decimal(huge) == Decimal(huge)
+
+
+def test_to_decimal_still_rejects_bool_and_non_finite_decimal() -> None:
+    with pytest.raises(ValueError, match="decimal"):
+        to_decimal(True)  # noqa: FBT003
+    with pytest.raises(ValueError, match="decimal"):
+        to_decimal(_FormattedDecimal("NaN"))
+    with pytest.raises(ValueError, match="decimal"):
+        to_decimal(Decimal("Infinity"))
+
+
 @pytest.mark.parametrize("bad", BAD)
 @pytest.mark.parametrize("field", ["open", "high", "low", "close", "volume"])
 def test_candle_malformed_raises_validation_error(field: str, bad: str) -> None:

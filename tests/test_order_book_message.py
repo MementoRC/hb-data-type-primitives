@@ -3,6 +3,7 @@
 (ported from hb-order-book @ 9718f7d)
 """
 
+import itertools
 import time
 
 import pytest
@@ -117,8 +118,8 @@ def test_larger_than() -> None:
     assert snapshot1 < snapshot2  # based on id
     assert snapshot1 < diff1  # based on id
     assert diff1 < snapshot2  # based on id
-    assert trade1 < snapshot1  # based on timestamp
-    assert diff2 < trade1  # if same ts, ob messages < trade messages
+    assert diff2 < trade1  # book messages < trade messages
+    assert not trade1 < snapshot1
 
 
 @pytest.mark.divergence  # core __eq__ falls through to trade_id (-1 == -1) and __hash__ raises
@@ -158,26 +159,67 @@ def test_strict_order() -> None:
             assert not (a < b and b < a)
 
 
+@pytest.mark.divergence  # core mixes id and timestamp comparisons, which is not transitive
 def test_mixed_kind_order() -> None:
     diff = _msg(OrderBookMessageType.DIFF, {"update_id": 1}, 5.0)
     trade_same_ts = _msg(OrderBookMessageType.TRADE, {"trade_id": 1}, 5.0)
     assert diff < trade_same_ts
     assert not trade_same_ts < diff
     trade_earlier = _msg(OrderBookMessageType.TRADE, {"trade_id": 1}, 4.0)
-    assert trade_earlier < diff
-    assert not diff < trade_earlier
+    assert diff < trade_earlier  # book messages sort before trades regardless of timestamp
+    assert not trade_earlier < diff
 
 
 @pytest.mark.divergence  # core raises TypeError comparing a None timestamp with a float
-def test_none_timestamp_sorts_first_in_mixed_kinds() -> None:
+def test_none_timestamp_never_raises_and_timestamp_key_sorts_none_first() -> None:
     diff_none = OrderBookMessage(OrderBookMessageType.DIFF, {"update_id": 1}, None)
     trade_none = OrderBookMessage(OrderBookMessageType.TRADE, {"trade_id": 1}, None)
     diff = _msg(OrderBookMessageType.DIFF, {"update_id": 2}, 1.0)
     trade = _msg(OrderBookMessageType.TRADE, {"trade_id": 2}, 0.5)
-    expected = [diff_none, trade_none, trade, diff]
-    assert sorted([diff, trade, trade_none, diff_none]) == expected
-    assert sorted([trade_none, diff_none, diff, trade]) == expected
-    assert diff_none < trade and not trade < diff_none
+    assert sorted([diff, trade, trade_none, diff_none]) == [diff_none, diff, trade_none, trade]
+    by_ts = sorted([diff, trade, trade_none, diff_none], key=lambda m: m.timestamp_sort_key)
+    assert by_ts == [diff_none, trade_none, trade, diff]
+
+
+def _cycle_messages() -> list[OrderBookMessage]:
+    """Messages that make a naive id-or-timestamp comparison cyclic, plus None timestamps."""
+    d, t, s = OrderBookMessageType.DIFF, OrderBookMessageType.TRADE, OrderBookMessageType.SNAPSHOT
+    return [
+        OrderBookMessage(d, {"update_id": 1}, 2.0),
+        OrderBookMessage(d, {"update_id": 2}, None),
+        OrderBookMessage(t, {"trade_id": 1}, 1.0),
+        OrderBookMessage(t, {"trade_id": 2}, None),
+        OrderBookMessage(s, {"update_id": 3}, 0.5),
+        OrderBookMessage(d, {"update_id": 4}, 9.0),
+    ]
+
+
+def test_every_permutation_sorts_to_the_same_result() -> None:
+    msgs = _cycle_messages()
+    reference = sorted(msgs)
+    for perm in itertools.permutations(msgs):
+        assert [id(m) for m in sorted(perm)] == [id(m) for m in reference]
+
+
+def test_order_is_a_strict_weak_order() -> None:
+    msgs = [*_cycle_messages(), OrderBookMessage(OrderBookMessageType.DIFF, {"update_id": 2}, 7.0)]
+    for a in msgs:
+        assert not a < a
+        for b in msgs:
+            assert not (a < b and b < a)
+            for c in msgs:
+                if a < b and b < c:
+                    assert a < c  # transitivity
+                # incomparability is transitive too (strict weak order)
+                if not (a < b) and not (b < a) and not (b < c) and not (c < b):
+                    assert not (a < c) and not (c < a)
+
+
+def test_order_agrees_with_core_on_same_kind_pairs() -> None:
+    d = OrderBookMessageType.DIFF
+    t = OrderBookMessageType.TRADE
+    assert OrderBookMessage(d, {"update_id": 1}, 9.0) < OrderBookMessage(d, {"update_id": 2}, 1.0)
+    assert OrderBookMessage(t, {"trade_id": 1}, 9.0) < OrderBookMessage(t, {"trade_id": 2}, 1.0)
 
 
 def test_derived_comparisons_between_diffs() -> None:

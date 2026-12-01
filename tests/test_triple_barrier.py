@@ -71,3 +71,48 @@ class TestTripleBarrierConfig:
         config = TripleBarrierConfig(time_limit_s=60.0)
         assert config.time_limit_s == 60
         assert isinstance(config.time_limit_s, int)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            Decimal("1.9"),
+            Decimal("-0.9"),
+            Decimal("0.5"),
+            1.9,
+            -0.9,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            Decimal("NaN"),
+            Decimal("sNaN"),
+            Decimal("Infinity"),
+            Decimal("-Infinity"),
+            -1,
+            Decimal("-1"),
+            -3.0,
+            True,
+            "abc",
+        ],
+    )
+    def test_time_limit_rejects_fractional_nonfinite_negative_and_bool(self, bad):
+        with pytest.raises(ValueError) as excinfo:
+            TripleBarrierConfig(time_limit_s=bad)
+        assert not isinstance(excinfo.value, OverflowError)
+
+    @pytest.mark.parametrize(
+        ("good", "expected"),
+        [
+            (0, 0),
+            (3600, 3600),
+            (60.0, 60),
+            (Decimal("60"), 60),
+            (Decimal("60.0"), 60),
+            (Decimal("1E+2"), 100),
+            (Decimal("-0"), 0),
+            ("90", 90),
+        ],
+    )
+    def test_time_limit_accepts_exactly_integral_values(self, good, expected):
+        config = TripleBarrierConfig(time_limit_s=good)
+        assert config.time_limit_s == expected
+        assert type(config.time_limit_s) is int

@@ -2,11 +2,35 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from .common import to_decimal
+
+_MAX_DIGITS = 30  # guards int() against Decimal exponents such as 1E+999999999
+
+
+def _exact_int(v: object) -> int:
+    """Return ``v`` as an int only if it is exactly integral (never truncates, never overflows).
+
+    Accepts int (not bool), float / Decimal / numeric str with an integral value. Fractional
+    and non-finite values raise ``ValueError``.
+    """
+    if isinstance(v, bool):
+        msg = "time_limit_s must be an integer, not a bool"
+        raise ValueError(msg)  # noqa: TRY004
+    if isinstance(v, int):
+        return v
+    try:
+        dec = Decimal(v) if isinstance(v, float) else Decimal(str(v).strip())
+    except (InvalidOperation, ValueError):
+        msg = f"time_limit_s must be an integer, got {v!r}"
+        raise ValueError(msg) from None
+    if not dec.is_finite() or dec.adjusted() > _MAX_DIGITS or dec != dec.to_integral_value():
+        msg = f"time_limit_s must be a finite integer, got {v!r}"
+        raise ValueError(msg)
+    return int(dec)
 
 
 class TripleBarrierConfig(BaseModel):
@@ -36,10 +60,7 @@ class TripleBarrierConfig(BaseModel):
     def _validate_non_negative_time(cls, v: object) -> int:
         if v is None:
             return v  # type: ignore[return-value]
-        if isinstance(v, float) and not v.is_integer():
-            msg = "time_limit_s must be an integer"
-            raise ValueError(msg)
-        val: int = int(v)  # type: ignore[call-overload]
+        val = _exact_int(v)
         if val < 0:
             msg = "time_limit_s must be non-negative"
             raise ValueError(msg)

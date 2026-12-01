@@ -46,9 +46,13 @@ class OrderState(Enum):
 
 TERMINAL_STATES = frozenset({OrderState.CANCELED, OrderState.FILLED, OrderState.FAILED})
 
-# Open-like states a terminal order must never move back to. COMPLETED is a post-terminal
-# state (e.g. FILLED -> COMPLETED) and is deliberately not listed.
-_REOPENING_STATES = frozenset(OrderState) - TERMINAL_STATES - {OrderState.COMPLETED}
+# States that must not be reopened: the terminal states plus COMPLETED (post-terminal, e.g.
+# FILLED -> COMPLETED). COMPLETED stays out of TERMINAL_STATES, so ``is_done`` keeps core parity.
+_PROTECTED_STATES = TERMINAL_STATES | {OrderState.COMPLETED}
+
+# Open-like states a protected order must never move back to. Transitions INTO the protected
+# states (including COMPLETED) remain allowed.
+_REOPENING_STATES = frozenset(OrderState) - _PROTECTED_STATES
 
 
 class OrderUpdate(NamedTuple):
@@ -353,11 +357,15 @@ class InFlightOrder:
         ):
             return False
 
-        if self.current_state in TERMINAL_STATES and order_update.new_state in _REOPENING_STATES:
+        if self.current_state in _PROTECTED_STATES and order_update.new_state in _REOPENING_STATES:
             _logger.debug(
                 f"Ignoring {order_update.new_state.name} update for {self.client_order_id}: "
                 f"order is already in terminal state {self.current_state.name}."
             )
+            # A late update may still carry the first exchange id: adopt it, but leave the
+            # terminal state and its timestamp untouched.
+            if self.exchange_order_id is None and order_update.exchange_order_id is not None:
+                self.update_exchange_order_id(order_update.exchange_order_id)
             return False
 
         prev_data = (self.exchange_order_id, self.current_state)
@@ -384,7 +392,10 @@ class InFlightOrder:
 
         if trade_id in self.order_fills or (
             self.client_order_id != trade_update.client_order_id
-            and self.exchange_order_id != trade_update.exchange_order_id
+            and not (
+                trade_update.exchange_order_id is not None
+                and trade_update.exchange_order_id == self.exchange_order_id
+            )
         ):
             return False
 

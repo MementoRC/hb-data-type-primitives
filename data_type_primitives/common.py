@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar, get_args
 
 from pydantic_core import core_schema
 
@@ -12,13 +12,21 @@ def to_decimal(v: object) -> Decimal:
     Raises ``ValueError`` (so pydantic reports a ``ValidationError``) for malformed
     input and for NaN/Infinity.
     """
+    # Exact numeric types convert directly: parsing str(v) would trust a subclass's __str__ and
+    # hit the interpreter's int<->str digit limit. bool is rejected (it is not a number here).
+    shown = f"<{type(v).__name__}>" if isinstance(v, int) else repr(v)
     try:
-        result = Decimal(str(v))
+        if isinstance(v, bool):
+            raise InvalidOperation
+        if isinstance(v, (Decimal, int)):
+            result = v if type(v) is Decimal else Decimal(v)
+        else:
+            result = Decimal(str(v))
     except (InvalidOperation, TypeError, ValueError):
-        msg = f"invalid decimal value: {v!r}"
+        msg = f"invalid decimal value: {shown}"
         raise ValueError(msg) from None
     if not result.is_finite():
-        msg = f"invalid decimal value (must be finite): {v!r}"
+        msg = f"invalid decimal value (must be finite): {shown}"
         raise ValueError(msg)
     return result
 
@@ -203,14 +211,20 @@ class GroupedSetDict(dict[_KT, set[_VT]]):
     @classmethod
     def __get_pydantic_core_schema__(
         cls,
-        _source_type: Any,
-        _handler: Any,
+        source_type: Any,
+        handler: Any,
     ) -> core_schema.CoreSchema:
+        # Follow the generic arguments (MarketDict = GroupedSetDict[str, str] validates keys and
+        # members as str); an unparametrized GroupedSetDict stays permissive.
+        args = get_args(source_type)
+        if len(args) == 2:  # noqa: PLR2004
+            key_schema = handler.generate_schema(args[0])
+            member_schema = handler.generate_schema(args[1])
+        else:
+            key_schema = member_schema = core_schema.any_schema()
         return core_schema.no_info_after_validator_function(
             cls,
-            core_schema.dict_schema(
-                core_schema.any_schema(), core_schema.set_schema(core_schema.any_schema())
-            ),
+            core_schema.dict_schema(key_schema, core_schema.set_schema(member_schema)),
         )
 
 

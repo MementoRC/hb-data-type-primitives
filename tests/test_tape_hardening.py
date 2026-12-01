@@ -246,6 +246,16 @@ def test_gzip_exclusive_and_overwrite(tmp_path: Path) -> None:
     assert len(list(TapeReader(path))) == 1
 
 
+def test_file_named_exactly_dot_gz_is_gzipped_direct_and_on_overwrite(tmp_path: Path) -> None:
+    path = tmp_path / ".gz"  # Path(".gz").suffix is "", so a suffix check would write plain text
+    _write(path, snapshot(1, 10))
+    assert path.read_bytes()[:2] == b"\x1f\x8b"
+    with TapeWriter(path, overwrite=True) as w:
+        w.write(quote(1, 5))
+    assert path.read_bytes()[:2] == b"\x1f\x8b"
+    assert len(list(TapeReader(path))) == 1
+
+
 def test_failed_overwrite_header_keeps_prior_tape(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

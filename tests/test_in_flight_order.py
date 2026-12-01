@@ -731,3 +731,63 @@ def test_from_json_preserves_subclass_type() -> None:
     assert type(restored) is PerpetualDerivativeInFlightOrder
     assert restored == order
     assert type(InFlightOrder.from_json(order.to_json())) is InFlightOrder
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core matches a foreign fill when both exchange ids are None
+def test_trade_update_with_foreign_client_id_and_no_exchange_ids_does_not_match() -> None:
+    order = _make_order(amount=Decimal("1"))
+    foreign = _trade_update("T9", client_order_id="OTHER", exchange_order_id=None)
+    assert order.exchange_order_id is None
+    assert order.update_with_trade_update(foreign) is False
+    assert order.order_fills == {}
+    assert order.executed_amount_base == Decimal("0")
+    assert not order.completely_filled_event.is_set()
+
+
+@pytest.mark.unit
+def test_trade_update_matched_by_exchange_id_only() -> None:
+    order = _make_order(amount=Decimal("2"))
+    order.update_exchange_order_id("EX-42")
+    update = _trade_update("T5", client_order_id="OTHER", exchange_order_id="EX-42")
+    assert order.update_with_trade_update(update) is True
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # COMPLETED is protected against reopening but is not is_done (as core)
+def test_completed_is_sticky_but_not_done() -> None:
+    order = _make_order(amount=Decimal("2"))
+    order.update_with_order_update(_order_update(OrderState.FILLED))
+    to_completed = OrderUpdate("ETH-USDT", 1_000_009.0, OrderState.COMPLETED, "OID-1")
+    assert order.update_with_order_update(to_completed) is True
+    stamp = order.last_update_timestamp
+    for stale in (OrderState.OPEN, OrderState.PARTIALLY_FILLED, OrderState.PENDING_CANCEL):
+        late = OrderUpdate("ETH-USDT", 2_000_000.0, stale, "OID-1")
+        assert order.update_with_order_update(late) is False
+        assert order.current_state == OrderState.COMPLETED
+        assert order.last_update_timestamp == stamp
+    assert order.is_done is False  # upstream parity: amount not reached, COMPLETED not in is_done
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core is last-write-wins; the ignored update's exchange id is adopted
+async def test_ignored_update_still_adopts_first_exchange_id() -> None:
+    order = _make_order()
+    assert order.update_with_order_update(_order_update(OrderState.CANCELED)) is True
+    stamp = order.last_update_timestamp
+    late = OrderUpdate("ETH-USDT", 9_999_999.0, OrderState.OPEN, "OID-1", "EX-LATE")
+    order.update_with_order_update(late)
+    assert order.exchange_order_id == "EX-LATE"
+    assert order.current_state == OrderState.CANCELED
+    assert order.last_update_timestamp == stamp
+    assert await asyncio.wait_for(order.get_exchange_order_id(), timeout=1) == "EX-LATE"
+
+
+@pytest.mark.unit
+def test_ignored_update_does_not_overwrite_existing_exchange_id() -> None:
+    order = _make_order()
+    order.update_exchange_order_id("EX-1")
+    order.update_with_order_update(_order_update(OrderState.CANCELED))
+    late = OrderUpdate("ETH-USDT", 9_999_999.0, OrderState.OPEN, "OID-1", "EX-2")
+    order.update_with_order_update(late)
+    assert order.exchange_order_id == "EX-1"
