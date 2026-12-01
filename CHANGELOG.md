@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.2](https://github.com/MementoRC/hb-data-type-primitives/compare/v0.13.1...v0.13.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **tape:** harden reader/writer/records per promotion review ([#86](https://github.com/MementoRC/hb-data-type-primitives/issues/86)) ([#88](https://github.com/MementoRC/hb-data-type-primitives/issues/88)) ([4d7c2bd](https://github.com/MementoRC/hb-data-type-primitives/commit/4d7c2bd5659be8a034a86e44c214c201a2854159))
+
 ## [0.13.1](https://github.com/MementoRC/hb-data-type-primitives/compare/v0.13.0...v0.13.1) (2026-12-01)
 
 
