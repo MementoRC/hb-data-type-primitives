@@ -46,6 +46,10 @@ class OrderState(Enum):
 
 TERMINAL_STATES = frozenset({OrderState.CANCELED, OrderState.FILLED, OrderState.FAILED})
 
+# Open-like states a terminal order must never move back to. COMPLETED is a post-terminal
+# state (e.g. FILLED -> COMPLETED) and is deliberately not listed.
+_REOPENING_STATES = frozenset(OrderState) - TERMINAL_STATES - {OrderState.COMPLETED}
+
 
 class OrderUpdate(NamedTuple):
     trading_pair: str
@@ -349,7 +353,7 @@ class InFlightOrder:
         ):
             return False
 
-        if self.current_state in TERMINAL_STATES and order_update.new_state not in TERMINAL_STATES:
+        if self.current_state in TERMINAL_STATES and order_update.new_state in _REOPENING_STATES:
             _logger.debug(
                 f"Ignoring {order_update.new_state.name} update for {self.client_order_id}: "
                 f"order is already in terminal state {self.current_state.name}."

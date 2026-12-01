@@ -698,6 +698,16 @@ def test_terminal_to_terminal_update_still_applies() -> None:
 
 
 @pytest.mark.unit
+def test_filled_to_completed_transition_is_applied() -> None:
+    order = _make_order()
+    order.update_with_order_update(_order_update(OrderState.FILLED))
+    done = OrderUpdate("ETH-USDT", 1_000_009.0, OrderState.COMPLETED, "OID-1")
+    assert order.update_with_order_update(done) is True
+    assert order.current_state == OrderState.COMPLETED
+    assert order.last_update_timestamp == 1_000_009.0
+
+
+@pytest.mark.unit
 def test_filled_order_still_processes_trade_fills() -> None:
     order = _make_order(amount=Decimal("2"))
     order.update_with_order_update(_order_update(OrderState.FILLED))
