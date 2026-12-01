@@ -45,16 +45,9 @@ class TestReading:
         path.write_text(text, encoding="utf-8")
         assert list(TapeReader(path)) == _full_tape()
 
-    def test_trusted_equals_validated(self, tmp_path: Path) -> None:
-        path = _write(tmp_path / "t.jsonl", _full_tape())
-        validated = list(TapeReader(path))
-        trusted = list(TapeReader(path, trusted=True))
-        assert validated == trusted == _full_tape()
-        assert [type(r) for r in trusted] == [type(r) for r in validated]
-
-    def test_trusted_gzip(self, tmp_path: Path) -> None:
+    def test_gzip(self, tmp_path: Path) -> None:
         path = _write(tmp_path / "t.jsonl.gz", _full_tape())
-        assert list(TapeReader(path, trusted=True)) == _full_tape()
+        assert list(TapeReader(path)) == _full_tape()
 
 
 class TestMerge:

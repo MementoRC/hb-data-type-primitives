@@ -21,29 +21,16 @@ from __future__ import annotations
 import heapq
 import json
 from dataclasses import dataclass, field
-from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Literal, overload
 
-from data_type_primitives.common import TradeType
-from data_type_primitives.order_book import OrderBookEntry
-from data_type_primitives.tape.codec import TapeFormatError, decode_line, open_tape
-from data_type_primitives.tape.records import (
-    FORMAT_NAME,
-    SUPPORTED_VERSION,
-    BookDeltaRecord,
-    BookSnapshotRecord,
-    QuoteRecord,
-    TapeHeader,
-    TradeRecord,
-)
+from data_type_primitives.tape.codec import TapeFormatError, decode_data_line, open_tape
+from data_type_primitives.tape.records import FORMAT_NAME, SUPPORTED_VERSION, TapeHeader
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
     from data_type_primitives.tape.records import StreamKey, TapeRecord
-
-JsonObj = dict[str, Any]
 
 _MAX_EXAMPLES = 5
 
@@ -233,82 +220,20 @@ def _read_header(path: Path) -> TapeHeader:
         raise TapeFormatError(msg) from exc
 
 
-def _entries(raw: list[JsonObj]) -> tuple[OrderBookEntry, ...]:
-    return tuple(
-        OrderBookEntry.model_construct(price=Decimal(e["price"]), quantity=Decimal(e["quantity"]))
-        for e in raw
-    )
-
-
-def _construct(obj: JsonObj) -> TapeRecord:
-    """Build a record without pydantic validation (trusted input only)."""
-    base: JsonObj = {
-        "venue": obj["venue"],
-        "trading_pair": obj["trading_pair"],
-        "recv_ts_ns": obj["recv_ts_ns"],
-        "exch_ts_ns": obj.get("exch_ts_ns"),
-        "seq": obj["seq"],
-        "venue_seq": obj.get("venue_seq"),
-    }
-    kind = obj["kind"]
-    if kind == "trade":
-        return TradeRecord.model_construct(
-            **base,
-            kind="trade",
-            price=Decimal(obj["price"]),
-            size=Decimal(obj["size"]),
-            side=TradeType[obj["side"]],
-            trade_id=obj.get("trade_id"),
-        )
-    if kind == "quote":
-        return QuoteRecord.model_construct(
-            **base,
-            kind="quote",
-            bid_price=Decimal(obj["bid_price"]),
-            bid_size=Decimal(obj["bid_size"]),
-            ask_price=Decimal(obj["ask_price"]),
-            ask_size=Decimal(obj["ask_size"]),
-        )
-    if kind == "book_delta":
-        return BookDeltaRecord.model_construct(
-            **base,
-            kind="book_delta",
-            bids=_entries(obj.get("bids", [])),
-            asks=_entries(obj.get("asks", [])),
-        )
-    if kind == "book_snapshot":
-        return BookSnapshotRecord.model_construct(
-            **base, kind="book_snapshot", bids=_entries(obj["bids"]), asks=_entries(obj["asks"])
-        )
-    msg = f"unknown record kind {kind!r}"
-    raise ValueError(msg)
-
-
-def _decode_data(text: str, *, trusted: bool) -> TapeRecord:
-    if trusted:
-        return _construct(json.loads(text))
-    decoded = decode_line(text)
-    if isinstance(decoded, TapeHeader):
-        msg = "unexpected header line inside tape"
-        raise TypeError(msg)
-    return decoded
-
-
 class TapeReader:
     """Reads a tape file. The header is validated on construction.
 
+    Every data record is fully validated.
+
     Args:
         path: Tape path; ``.gz`` suffix selects gzip.
-        trusted: Skip pydantic validation of data records (records are built with
-            ``model_construct``). Valid input yields objects equal to the validated path.
 
     Raises:
         TapeFormatError: header missing, wrong ``format``, or major ``version`` != 1.
     """
 
-    def __init__(self, path: str | Path, *, trusted: bool = False) -> None:
+    def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
-        self.trusted = trusted
         self.header = _read_header(self.path)
 
     def __iter__(self) -> Iterator[TapeRecord]:
@@ -333,15 +258,15 @@ class TapeReader:
                 if not text:
                     continue
                 try:
-                    yield _decode_data(text, trusted=self.trusted)
+                    yield decode_data_line(text)
                 except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
                     msg = f"{self.path}:{lineno}: {exc}"
                     raise TapeFormatError(msg) from exc
 
 
-def scan_gaps(path: str | Path, *, trusted: bool = False) -> GapReport:
+def scan_gaps(path: str | Path) -> GapReport:
     """Read a tape and return its ``GapReport``."""
-    return GapReport.from_stream(TapeReader(path, trusted=trusted).read(emit_gaps=True))
+    return GapReport.from_stream(TapeReader(path).read(emit_gaps=True))
 
 
 _Keyed = tuple[int, int, int, "TapeRecord", "int | None"]
