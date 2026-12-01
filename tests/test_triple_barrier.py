@@ -62,3 +62,12 @@ class TestTripleBarrierConfig:
             TripleBarrierConfig(take_profit=Decimal("-0.01"))
         with pytest.raises(ValueError):
             TripleBarrierConfig(time_limit_s=-1)
+
+    def test_time_limit_rejects_non_integral_float(self):
+        with pytest.raises(ValueError):
+            TripleBarrierConfig(time_limit_s=1.9)
+
+    def test_time_limit_accepts_integral_float(self):
+        config = TripleBarrierConfig(time_limit_s=60.0)
+        assert config.time_limit_s == 60
+        assert isinstance(config.time_limit_s, int)

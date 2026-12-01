@@ -214,7 +214,7 @@ class GroupedSetDict(dict[_KT, set[_VT]]):
         )
 
 
-MarketDict = GroupedSetDict[str, set[str]]
+MarketDict = GroupedSetDict[str, str]
 
 
 # TODO? : Allow pulling the hash for _KT via a lambda so that things like type can be a key?

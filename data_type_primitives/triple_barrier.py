@@ -34,6 +34,11 @@ class TripleBarrierConfig(BaseModel):
     @field_validator("time_limit_s", mode="before")
     @classmethod
     def _validate_non_negative_time(cls, v: object) -> int:
+        if v is None:
+            return v  # type: ignore[return-value]
+        if isinstance(v, float) and not v.is_integer():
+            msg = "time_limit_s must be an integer"
+            raise ValueError(msg)
         val: int = int(v)  # type: ignore[call-overload]
         if val < 0:
             msg = "time_limit_s must be non-negative"

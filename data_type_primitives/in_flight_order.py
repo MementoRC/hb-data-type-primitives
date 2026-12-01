@@ -56,7 +56,7 @@ class OrderUpdate(NamedTuple):
 class TradeUpdate(NamedTuple):
     trade_id: str
     client_order_id: str
-    exchange_order_id: str
+    exchange_order_id: str | None
     trading_pair: str
     fill_timestamp: float  # seconds
     fill_price: Decimal
@@ -81,6 +81,7 @@ class TradeUpdate(NamedTuple):
             fill_base_amount=Decimal(data["fill_base_amount"]),
             fill_quote_amount=Decimal(data["fill_quote_amount"]),
             fee=TradeFeeBase.from_json(data["fee"]),
+            is_taker=data.get("is_taker", True),
         )
 
         return instance
@@ -234,7 +235,7 @@ class InFlightOrder:
             order_type=getattr(OrderType, data["order_type"]),
             trade_type=getattr(TradeType, data["trade_type"]),
             amount=Decimal(data["amount"]),
-            price=Decimal(data["price"]),
+            price=None if data["price"] in (None, "None") else Decimal(data["price"]),
             exchange_order_id=data["exchange_order_id"],
             initial_state=OrderState(int(data["last_state"])),
             leverage=int(data["leverage"]),
@@ -267,7 +268,7 @@ class InFlightOrder:
             "trading_pair": self.trading_pair,
             "order_type": self.order_type.name,
             "trade_type": self.trade_type.name,
-            "price": str(self.price),
+            "price": None if self.price is None else str(self.price),
             "amount": str(self.amount),
             "executed_amount_base": str(self.executed_amount_base),
             "executed_amount_quote": str(self.executed_amount_quote),
@@ -341,9 +342,9 @@ class InFlightOrder:
         Updates the in flight order with an order update (from REST API or WS API)
         return: True if the order gets updated otherwise False
         """
-        if (
-            order_update.client_order_id != self.client_order_id
-            and order_update.exchange_order_id != self.exchange_order_id
+        if order_update.client_order_id != self.client_order_id and not (
+            order_update.exchange_order_id is not None
+            and order_update.exchange_order_id == self.exchange_order_id
         ):
             return False
 

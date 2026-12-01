@@ -230,7 +230,10 @@ class OrderBookMessage(_OrderBookMessageBase):
             return bool(self.update_id < other.update_id)
         if self.has_trade_id and other.has_trade_id:
             return bool(self.trade_id < other.trade_id)
-        # Mixed kinds: by timestamp; on a tie the order book message sorts before the trade.
+        # Mixed kinds: by timestamp (None sorts first); on a tie the order book message
+        # sorts before the trade.
         if self.timestamp != other.timestamp:
-            return bool(self.timestamp < other.timestamp)  # type: ignore[operator]
+            if self.timestamp is None or other.timestamp is None:
+                return self.timestamp is None
+            return bool(self.timestamp < other.timestamp)
         return self.has_update_id and not other.has_update_id

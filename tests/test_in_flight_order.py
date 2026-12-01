@@ -210,6 +210,75 @@ def test_order_update_transitions_state() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.divergence  # core matches an unrelated update when both exchange ids are None
+def test_order_update_with_other_client_id_and_no_exchange_ids_does_not_match() -> None:
+    order = _make_order()
+    update = OrderUpdate(
+        trading_pair="ETH-USDT",
+        update_timestamp=1_000_001.0,
+        new_state=OrderState.OPEN,
+        client_order_id="OTHER",
+    )
+    assert order.exchange_order_id is None
+    assert order.update_with_order_update(update) is False
+    assert order.current_state == OrderState.PENDING_CREATE
+
+
+def _make_trade_update(**overrides) -> TradeUpdate:
+    fields = {
+        "trade_id": "T1",
+        "client_order_id": "OID-1",
+        "exchange_order_id": "EX-42",
+        "trading_pair": "ETH-USDT",
+        "fill_timestamp": 1_000_002.0,
+        "fill_price": Decimal("2000.0"),
+        "fill_base_amount": Decimal("1.0"),
+        "fill_quote_amount": Decimal("2000.0"),
+        "fee": AddedToCostTradeFee(percent=Decimal("0.001")),
+    }
+    fields.update(overrides)
+    return TradeUpdate(**fields)
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core serializes price=None as "None" and cannot restore it
+def test_market_order_json_round_trip_with_none_price() -> None:
+    order = InFlightOrder(
+        client_order_id="OID-M",
+        trading_pair="ETH-USDT",
+        order_type=OrderType.MARKET,
+        trade_type=TradeType.BUY,
+        amount=Decimal("1.0"),
+        creation_timestamp=1_000_000.0,
+    )
+    data = order.to_json()
+    assert data["price"] is None
+    assert InFlightOrder.from_json(data).price is None
+
+
+@pytest.mark.unit
+@pytest.mark.divergence
+def test_from_json_accepts_legacy_none_string_price() -> None:
+    data = _make_order().to_json()
+    data["price"] = "None"
+    assert InFlightOrder.from_json(data).price is None
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core TradeUpdate.from_json drops is_taker
+def test_trade_update_json_round_trip_keeps_maker_flag() -> None:
+    tu = _make_trade_update(is_taker=False)
+    assert TradeUpdate.from_json(tu.to_json()).is_taker is False
+
+
+@pytest.mark.unit
+def test_trade_update_from_json_defaults_is_taker_for_old_payloads() -> None:
+    data = _make_trade_update().to_json()
+    del data["is_taker"]
+    assert TradeUpdate.from_json(data).is_taker is True
+
+
+@pytest.mark.unit
 def test_trade_update_registers_fill() -> None:
     order = _make_order(amount=Decimal("2.0"))
     fee = AddedToCostTradeFee(percent=Decimal("0.001"))

@@ -168,6 +168,18 @@ def test_mixed_kind_order() -> None:
     assert not diff < trade_earlier
 
 
+@pytest.mark.divergence  # core raises TypeError comparing a None timestamp with a float
+def test_none_timestamp_sorts_first_in_mixed_kinds() -> None:
+    diff_none = OrderBookMessage(OrderBookMessageType.DIFF, {"update_id": 1}, None)
+    trade_none = OrderBookMessage(OrderBookMessageType.TRADE, {"trade_id": 1}, None)
+    diff = _msg(OrderBookMessageType.DIFF, {"update_id": 2}, 1.0)
+    trade = _msg(OrderBookMessageType.TRADE, {"trade_id": 2}, 0.5)
+    expected = [diff_none, trade_none, trade, diff]
+    assert sorted([diff, trade, trade_none, diff_none]) == expected
+    assert sorted([trade_none, diff_none, diff, trade]) == expected
+    assert diff_none < trade and not trade < diff_none
+
+
 def test_derived_comparisons_between_diffs() -> None:
     # The message is a tuple subclass, so tuple's own >, <= and >= are inherited and
     # total_ordering (which only fills missing methods) never replaces them; they compare the
