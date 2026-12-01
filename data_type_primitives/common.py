@@ -1,9 +1,26 @@
 from collections.abc import Callable
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any, NamedTuple, TypeVar
 
 from pydantic_core import core_schema
+
+
+def to_decimal(v: object) -> Decimal:
+    """Coerce ``v`` to a finite ``Decimal``.
+
+    Raises ``ValueError`` (so pydantic reports a ``ValidationError``) for malformed
+    input and for NaN/Infinity.
+    """
+    try:
+        result = Decimal(str(v))
+    except (InvalidOperation, TypeError, ValueError):
+        msg = f"invalid decimal value: {v!r}"
+        raise ValueError(msg) from None
+    if not result.is_finite():
+        msg = f"invalid decimal value (must be finite): {v!r}"
+        raise ValueError(msg)
+    return result
 
 
 class OrderType(Enum):

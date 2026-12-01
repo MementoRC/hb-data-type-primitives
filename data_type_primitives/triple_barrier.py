@@ -6,6 +6,8 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from .common import to_decimal
+
 
 class TripleBarrierConfig(BaseModel):
     """Immutable barrier configuration for executor position management.
@@ -23,7 +25,7 @@ class TripleBarrierConfig(BaseModel):
     @field_validator("stop_loss", "take_profit", mode="before")
     @classmethod
     def _validate_non_negative_decimal(cls, v: object) -> Decimal:
-        val = Decimal(str(v))
+        val = to_decimal(v)
         if val < 0:
             msg = "Barrier values must be non-negative"
             raise ValueError(msg)

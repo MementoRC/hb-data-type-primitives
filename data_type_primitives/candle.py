@@ -6,9 +6,11 @@ so L2 packages can share it without depending on hb-strategy-framework.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal  # noqa: TC003  (pydantic needs it at runtime)
 
 from pydantic import BaseModel, ConfigDict, field_validator
+
+from .common import to_decimal
 
 
 class CandleData(BaseModel):
@@ -31,4 +33,4 @@ class CandleData(BaseModel):
     @classmethod
     def _coerce_to_decimal(cls, v: object) -> Decimal:
         """Coerce strings and numbers to Decimal."""
-        return Decimal(str(v))
+        return to_decimal(v)
