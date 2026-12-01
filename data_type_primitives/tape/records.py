@@ -9,6 +9,7 @@ All models ignore unknown keys (``extra="ignore"``) so a reader can consume tape
 newer minor version of the format.
 """
 
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
@@ -91,14 +92,29 @@ def _reject_float(value: object) -> object:
     return value
 
 
-def _reject_float_levels(value: object) -> object:
-    """Refuse float ``price``/``quantity`` in raw (dict or sequence) level input."""
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            if isinstance(item, dict):
-                _reject_float(item.get("price"))
-                _reject_float(item.get("quantity"))
+def _require_finite(value: Decimal) -> Decimal:
+    """Refuse NaN, sNaN and +/-Infinity."""
+    if not value.is_finite():
+        msg = f"value must be finite, got {value}"
+        raise ValueError(msg)
     return value
+
+
+def _reject_float_levels(value: object) -> object:
+    """Fully revalidate every ``OrderBookEntry`` level (any iterable, generators included).
+
+    ``OrderBookEntry`` validates on construction, but instances built with ``model_construct``
+    skip validation, so each existing instance is rebuilt (which re-runs every field validator).
+    Dict levels are validated by ``OrderBookEntry`` itself.
+    """
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+        return value
+    return tuple(
+        OrderBookEntry(price=item.price, quantity=item.quantity)
+        if isinstance(item, OrderBookEntry)
+        else item
+        for item in value
+    )
 
 
 def _check_levels(levels: tuple[OrderBookEntry, ...], *, allow_zero: bool) -> None:
@@ -220,6 +236,7 @@ class QuoteRecord(_TapeData):
     _no_float = field_validator("bid_price", "bid_size", "ask_price", "ask_size", mode="before")(
         _reject_float
     )
+    _finite = field_validator("bid_price", "bid_size", "ask_price", "ask_size")(_require_finite)
 
     @field_validator("bid_size", "ask_size")
     @classmethod
@@ -240,6 +257,7 @@ class TradeRecord(_TapeData):
     trade_id: str | None = None
 
     _no_float = field_validator("price", "size", mode="before")(_reject_float)
+    _finite = field_validator("price", "size")(_require_finite)
 
     @field_validator("size")
     @classmethod

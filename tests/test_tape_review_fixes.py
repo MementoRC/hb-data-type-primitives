@@ -78,23 +78,24 @@ class TestHeaderVersion:
 
 
 class TestWriter:
-    def test_failed_write_does_not_advance_seq(self, tmp_path: Path) -> None:
+    def test_failed_write_does_not_advance_seq_and_fails_writer(self, tmp_path: Path) -> None:
         with TapeWriter(tmp_path / "t.jsonl") as writer:
             writer.write(quote(1, 10))
-            assert writer._fh is not None
-            real = writer._fh
 
             class Boom:
                 def write(self, _: str) -> int:
                     msg = "disk full"
                     raise OSError(msg)
 
+                def close(self) -> None:
+                    pass
+
             writer._fh = Boom()  # type: ignore[assignment]
             with pytest.raises(OSError, match="disk full"):
                 writer.write(quote(2, 11))
-            writer._fh = real
-            writer.write(quote(2, 11))  # seq 2 still accepted
-        assert [r.seq for r in TapeReader(tmp_path / "t.jsonl")] == [1, 2]
+            assert writer._last_seq[quote(2, 11).stream_key] == 1
+            with pytest.raises(ValueError, match="failed"):
+                writer.write(quote(2, 11))  # a retry is refused after a failed write
 
     def test_handle_closed_when_header_write_fails(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -117,7 +118,7 @@ class TestWriter:
 
     def test_reopen_truncates(self, tmp_path: Path) -> None:
         path = tmp_path / "t.jsonl"
-        writer = TapeWriter(path)
+        writer = TapeWriter(path, overwrite=True)
         for _ in range(2):
             with writer:
                 writer.write(quote(1, 10))  # same seq again: fresh file, fresh state
