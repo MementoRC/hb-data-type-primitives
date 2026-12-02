@@ -9,12 +9,12 @@ placement time; venue ids come from strategy-framework's ``LinkedOrderIdCodec``.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal  # noqa: TC003  (pydantic needs it at runtime)
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .common import OrderType, TradeType
+from .common import OrderType, TradeType, to_decimal
 from .trigger_spec import TriggerSpec  # noqa: TC001  (pydantic needs it at runtime)
 
 
@@ -54,10 +54,6 @@ _AMM_TYPES = frozenset({OrderType.AMM_SWAP, OrderType.AMM_ADD, OrderType.AMM_REM
 _EXIT_ORDER = (LegRole.TAKE_PROFIT, LegRole.STOP_LOSS)
 
 
-def _to_decimal(v: object) -> Decimal:
-    return Decimal(str(v))
-
-
 class LegSpec(BaseModel):
     """Immutable description of one leg of a linked order.
 
@@ -81,7 +77,7 @@ class LegSpec(BaseModel):
     @field_validator("amount", "price", "limit_offset", mode="before")
     @classmethod
     def _coerce_decimal(cls, v: object) -> Decimal | None:
-        return None if v is None else _to_decimal(v)
+        return None if v is None else to_decimal(v)
 
     @model_validator(mode="after")
     def _validate(self) -> LegSpec:
@@ -322,7 +318,7 @@ class LinkedCancelOutcome(BaseModel):
     @field_validator("residual_filled", mode="before")
     @classmethod
     def _coerce_decimal(cls, v: object) -> Decimal:
-        return _to_decimal(v)
+        return to_decimal(v)
 
     @field_validator("leg_outcomes")
     @classmethod

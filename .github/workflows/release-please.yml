@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   release-please:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
     # The repo default token is read-only. release-please needs write access to
     # push the release branch/tag (contents), open the release PR (pull-requests)

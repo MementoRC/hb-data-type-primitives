@@ -54,7 +54,7 @@ def decode_data_line(line: str) -> TapeRecord:
 def open_tape(path: str | Path, mode: Literal["rt", "wt", "xt"] = "rt") -> TextIO:
     """Open a tape as a UTF-8 text stream; gzip when the path ends with ``.gz``."""
     target = Path(path)
-    if target.suffix == ".gz":
+    if target.name.endswith(".gz"):  # not .suffix: Path(".gz").suffix is ""
         return gzip.open(target, mode, encoding="utf-8", newline="\n")
     return target.open(mode, encoding="utf-8", newline="\n")
 
@@ -133,7 +133,9 @@ class TapeWriter:
         if self._overwrite:
             # Write to a sibling temp file (same suffix, so .gz is kept) and os.replace it onto the
             # target only after a successful close: a failed overwrite leaves the prior tape intact.
-            tmp = self._path.with_name(f".{uuid.uuid4().hex}.{self._path.name}")
+            # Keep the temp name short and fixed-length (no basename) so it never exceeds NAME_MAX.
+            suffix = ".gz" if self._path.name.endswith(".gz") else ""
+            tmp = self._path.with_name(f".tmp-{uuid.uuid4().hex}{suffix}")
             fh = open_tape(tmp, "xt")
             self._tmp = tmp
             created = tmp

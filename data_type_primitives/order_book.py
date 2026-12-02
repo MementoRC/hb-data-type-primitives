@@ -16,7 +16,7 @@ tuple ``__hash__``); see docs/divergences.md.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence  # noqa: TC003
 from dataclasses import dataclass
 from decimal import Decimal  # noqa: TC003
 from enum import Enum
@@ -59,14 +59,24 @@ class OrderBookSnapshot(BaseModel):
     """Immutable snapshot of an order book at a point in time.
 
     Bids and asks are ordered best-first (highest bid first, lowest ask first).
+
+    ``bids`` and ``asks`` are stored as tuples so the frozen snapshot is deeply immutable:
+    lists (or any iterable of entries) passed in are coerced to tuples, and
+    ``snap.bids.append(...)`` raises. The fields are annotated ``Sequence`` so type checkers
+    accept ``bids=[...]`` as before; the runtime value is always a tuple. Code that compared
+    ``snap.bids == []`` must compare against ``()`` (or use ``not snap.bids``).
+
+    ``model_dump()`` (python mode) returns tuples for ``bids``/``asks``; ``model_dump(mode="json")``
+    and ``model_dump_json()`` still produce arrays. Snapshots pickled by older versions (lists)
+    are normalized to tuples on unpickling.
     """
 
     model_config = ConfigDict(frozen=True)
 
     timestamp: int
     """Unix timestamp in milliseconds."""
-    bids: list[OrderBookEntry]
-    asks: list[OrderBookEntry]
+    bids: Sequence[OrderBookEntry]
+    asks: Sequence[OrderBookEntry]
 
     @field_validator("bids", "asks", mode="before")
     @classmethod
@@ -74,12 +84,24 @@ class OrderBookSnapshot(BaseModel):
         """Rebuild existing entries so ``model_construct`` instances cannot skip validation."""
         if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
             return value
-        return [
+        return tuple(
             OrderBookEntry(price=item.price, quantity=item.quantity)
             if isinstance(item, OrderBookEntry)
             else item
             for item in value
-        ]
+        )
+
+    @field_validator("bids", "asks", mode="after")
+    @classmethod
+    def _as_tuple(cls, value: Sequence[OrderBookEntry]) -> tuple[OrderBookEntry, ...]:
+        return tuple(value)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        values = self.__dict__
+        for name in ("bids", "asks"):
+            if name in values and not isinstance(values[name], tuple):
+                values[name] = tuple(values[name])
 
     @property
     def best_bid(self) -> Decimal:
@@ -225,12 +247,23 @@ class OrderBookMessage(_OrderBookMessageBase):
         # Hash only what __eq__ compares: equal messages must hash equal.
         return hash((self.type, self.update_id if self.has_update_id else self.trade_id))
 
+    @property
+    def _order_key(self) -> tuple[int, Any]:
+        """One sort key per message: book messages by update_id, then trades by trade_id."""
+        if self.has_update_id:
+            return (0, self.update_id)
+        return (1, self.trade_id)
+
+    @property
+    def timestamp_sort_key(self) -> tuple[bool, float, tuple[int, Any]]:
+        """Explicit key for sorting by time (``sorted(msgs, key=lambda m: m.timestamp_sort_key)``).
+
+        A None timestamp sorts first; ties fall back to ``<``'s order.
+        """
+        ts = self.timestamp
+        return (ts is not None, ts if ts is not None else 0.0, self._order_key)
+
     def __lt__(self, other: OrderBookMessage) -> bool:  # type: ignore[override]
-        if self.has_update_id and other.has_update_id:
-            return bool(self.update_id < other.update_id)
-        if self.has_trade_id and other.has_trade_id:
-            return bool(self.trade_id < other.trade_id)
-        # Mixed kinds: by timestamp; on a tie the order book message sorts before the trade.
-        if self.timestamp != other.timestamp:
-            return bool(self.timestamp < other.timestamp)  # type: ignore[operator]
-        return self.has_update_id and not other.has_update_id
+        # A single key makes this a strict weak order (transitive for every mix of kinds and
+        # None/float timestamps). Timestamps do not take part; see docs/divergences.md.
+        return bool(self._order_key < other._order_key)
