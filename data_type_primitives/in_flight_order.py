@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable
 from decimal import Decimal
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Self
 
 from .common import OrderType, PositionAction, TradeType
 from .limit_order import LimitOrder
@@ -44,6 +44,17 @@ class OrderState(Enum):
     UNKNOWN = 11  # dtp-only addition (see docs/divergences.md)
 
 
+TERMINAL_STATES = frozenset({OrderState.CANCELED, OrderState.FILLED, OrderState.FAILED})
+
+# States that must not be reopened: the terminal states plus COMPLETED (post-terminal, e.g.
+# FILLED -> COMPLETED). COMPLETED stays out of TERMINAL_STATES, so ``is_done`` keeps core parity.
+_PROTECTED_STATES = TERMINAL_STATES | {OrderState.COMPLETED}
+
+# Open-like states a protected order must never move back to. Transitions INTO the protected
+# states (including COMPLETED) remain allowed.
+_REOPENING_STATES = frozenset(OrderState) - _PROTECTED_STATES
+
+
 class OrderUpdate(NamedTuple):
     trading_pair: str
     update_timestamp: float  # seconds
@@ -56,7 +67,7 @@ class OrderUpdate(NamedTuple):
 class TradeUpdate(NamedTuple):
     trade_id: str
     client_order_id: str
-    exchange_order_id: str
+    exchange_order_id: str | None
     trading_pair: str
     fill_timestamp: float  # seconds
     fill_price: Decimal
@@ -81,6 +92,7 @@ class TradeUpdate(NamedTuple):
             fill_base_amount=Decimal(data["fill_base_amount"]),
             fill_quote_amount=Decimal(data["fill_quote_amount"]),
             fee=TradeFeeBase.from_json(data["fee"]),
+            is_taker=data.get("is_taker", True),
         )
 
         return instance
@@ -191,10 +203,7 @@ class InFlightOrder:
 
     @property
     def is_done(self) -> bool:
-        return (
-            self.current_state in {OrderState.CANCELED, OrderState.FILLED, OrderState.FAILED}
-            or self.executed_amount_base >= self.amount
-        )
+        return self.current_state in TERMINAL_STATES or self.executed_amount_base >= self.amount
 
     @property
     def is_filled(self) -> bool:
@@ -222,19 +231,20 @@ class InFlightOrder:
         return executed_value / total_base_amount
 
     @classmethod
-    def from_json(cls, data: dict[str, Any]) -> "InFlightOrder":
+    def from_json(cls, data: dict[str, Any]) -> Self:
         """
-        Initialize an InFlightOrder using a JSON object
+        Initialize an InFlightOrder (or the subclass it is called on) using a JSON object.
+        Subclasses must accept the base constructor kwargs.
         :param data: JSON data
         :return: Formatted InFlightOrder
         """
-        order = InFlightOrder(
+        order = cls(
             client_order_id=data["client_order_id"],
             trading_pair=data["trading_pair"],
             order_type=getattr(OrderType, data["order_type"]),
             trade_type=getattr(TradeType, data["trade_type"]),
             amount=Decimal(data["amount"]),
-            price=Decimal(data["price"]),
+            price=None if data["price"] in (None, "None") else Decimal(data["price"]),
             exchange_order_id=data["exchange_order_id"],
             initial_state=OrderState(int(data["last_state"])),
             leverage=int(data["leverage"]),
@@ -267,7 +277,7 @@ class InFlightOrder:
             "trading_pair": self.trading_pair,
             "order_type": self.order_type.name,
             "trade_type": self.trade_type.name,
-            "price": str(self.price),
+            "price": None if self.price is None else str(self.price),
             "amount": str(self.amount),
             "executed_amount_base": str(self.executed_amount_base),
             "executed_amount_quote": str(self.executed_amount_quote),
@@ -341,10 +351,21 @@ class InFlightOrder:
         Updates the in flight order with an order update (from REST API or WS API)
         return: True if the order gets updated otherwise False
         """
-        if (
-            order_update.client_order_id != self.client_order_id
-            and order_update.exchange_order_id != self.exchange_order_id
+        if order_update.client_order_id != self.client_order_id and not (
+            order_update.exchange_order_id is not None
+            and order_update.exchange_order_id == self.exchange_order_id
         ):
+            return False
+
+        if self.current_state in _PROTECTED_STATES and order_update.new_state in _REOPENING_STATES:
+            _logger.debug(
+                f"Ignoring {order_update.new_state.name} update for {self.client_order_id}: "
+                f"order is already in terminal state {self.current_state.name}."
+            )
+            # A late update may still carry the first exchange id: adopt it, but leave the
+            # terminal state and its timestamp untouched.
+            if self.exchange_order_id is None and order_update.exchange_order_id is not None:
+                self.update_exchange_order_id(order_update.exchange_order_id)
             return False
 
         prev_data = (self.exchange_order_id, self.current_state)
@@ -371,7 +392,10 @@ class InFlightOrder:
 
         if trade_id in self.order_fills or (
             self.client_order_id != trade_update.client_order_id
-            and self.exchange_order_id != trade_update.exchange_order_id
+            and not (
+                trade_update.exchange_order_id is not None
+                and trade_update.exchange_order_id == self.exchange_order_id
+            )
         ):
             return False
 

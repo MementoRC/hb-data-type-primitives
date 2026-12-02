@@ -177,7 +177,7 @@ class BookSnapshotRecord(_TapeData):
         """
         ts_ns = self.exch_ts_ns if self.exch_ts_ns is not None else self.recv_ts_ns
         return OrderBookSnapshot(
-            timestamp=ns_to_ms(ts_ns), bids=list(self.bids), asks=list(self.asks)
+            timestamp=ns_to_ms(ts_ns), bids=tuple(self.bids), asks=tuple(self.asks)
         )
 
     @classmethod

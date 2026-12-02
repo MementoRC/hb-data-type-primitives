@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
 
 class TradingRules(BaseModel):
@@ -32,3 +32,27 @@ class TradingRules(BaseModel):
     min_notional_size: Decimal = Decimal("0")
     supports_limit_orders: bool = True
     supports_market_orders: bool = True
+
+    @field_validator(
+        "min_order_size",
+        "max_order_size",
+        "min_price_increment",
+        "min_base_amount_increment",
+        "min_notional_size",
+    )
+    @classmethod
+    def _non_negative(cls, value: Decimal | None, info: ValidationInfo) -> Decimal | None:
+        if value is not None and value < 0:
+            msg = f"{info.field_name} must not be negative, got {value}"
+            raise ValueError(msg)
+        return value
+
+    @model_validator(mode="after")
+    def _max_not_below_min(self) -> TradingRules:
+        if self.max_order_size is not None and self.max_order_size < self.min_order_size:
+            msg = (
+                f"max_order_size ({self.max_order_size}) must not be below "
+                f"min_order_size ({self.min_order_size})"
+            )
+            raise ValueError(msg)
+        return self

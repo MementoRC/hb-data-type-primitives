@@ -210,6 +210,75 @@ def test_order_update_transitions_state() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.divergence  # core matches an unrelated update when both exchange ids are None
+def test_order_update_with_other_client_id_and_no_exchange_ids_does_not_match() -> None:
+    order = _make_order()
+    update = OrderUpdate(
+        trading_pair="ETH-USDT",
+        update_timestamp=1_000_001.0,
+        new_state=OrderState.OPEN,
+        client_order_id="OTHER",
+    )
+    assert order.exchange_order_id is None
+    assert order.update_with_order_update(update) is False
+    assert order.current_state == OrderState.PENDING_CREATE
+
+
+def _make_trade_update(**overrides) -> TradeUpdate:
+    fields = {
+        "trade_id": "T1",
+        "client_order_id": "OID-1",
+        "exchange_order_id": "EX-42",
+        "trading_pair": "ETH-USDT",
+        "fill_timestamp": 1_000_002.0,
+        "fill_price": Decimal("2000.0"),
+        "fill_base_amount": Decimal("1.0"),
+        "fill_quote_amount": Decimal("2000.0"),
+        "fee": AddedToCostTradeFee(percent=Decimal("0.001")),
+    }
+    fields.update(overrides)
+    return TradeUpdate(**fields)
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core serializes price=None as "None" and cannot restore it
+def test_market_order_json_round_trip_with_none_price() -> None:
+    order = InFlightOrder(
+        client_order_id="OID-M",
+        trading_pair="ETH-USDT",
+        order_type=OrderType.MARKET,
+        trade_type=TradeType.BUY,
+        amount=Decimal("1.0"),
+        creation_timestamp=1_000_000.0,
+    )
+    data = order.to_json()
+    assert data["price"] is None
+    assert InFlightOrder.from_json(data).price is None
+
+
+@pytest.mark.unit
+@pytest.mark.divergence
+def test_from_json_accepts_legacy_none_string_price() -> None:
+    data = _make_order().to_json()
+    data["price"] = "None"
+    assert InFlightOrder.from_json(data).price is None
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core TradeUpdate.from_json drops is_taker
+def test_trade_update_json_round_trip_keeps_maker_flag() -> None:
+    tu = _make_trade_update(is_taker=False)
+    assert TradeUpdate.from_json(tu.to_json()).is_taker is False
+
+
+@pytest.mark.unit
+def test_trade_update_from_json_defaults_is_taker_for_old_payloads() -> None:
+    data = _make_trade_update().to_json()
+    del data["is_taker"]
+    assert TradeUpdate.from_json(data).is_taker is True
+
+
+@pytest.mark.unit
 def test_trade_update_registers_fill() -> None:
     order = _make_order(amount=Decimal("2.0"))
     fee = AddedToCostTradeFee(percent=Decimal("0.001"))
@@ -596,3 +665,129 @@ def test_set_limit_order_factory_none_restores_default() -> None:
     data_type_primitives.set_limit_order_factory(None)
 
     assert isinstance(_make_order().to_limit_order(), LimitOrder)
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core is last-write-wins; terminal states are sticky here
+@pytest.mark.parametrize("terminal", [OrderState.FILLED, OrderState.CANCELED, OrderState.FAILED])
+@pytest.mark.parametrize(
+    "stale", [OrderState.OPEN, OrderState.PARTIALLY_FILLED, OrderState.PENDING_CANCEL]
+)
+def test_terminal_state_ignores_non_terminal_update(
+    terminal: OrderState, stale: OrderState, caplog: pytest.LogCaptureFixture
+) -> None:
+    order = _make_order()
+    assert order.update_with_order_update(_order_update(terminal)) is True
+    stamp = order.last_update_timestamp
+    late = OrderUpdate("ETH-USDT", 9_999_999.0, stale, "OID-1")
+    with caplog.at_level(logging.DEBUG, logger=in_flight_order.__name__):
+        assert order.update_with_order_update(late) is False
+    assert order.current_state == terminal
+    assert order.last_update_timestamp == stamp
+    assert any("terminal" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.unit
+@pytest.mark.divergence
+def test_terminal_to_terminal_update_still_applies() -> None:
+    order = _make_order()
+    order.update_with_order_update(_order_update(OrderState.CANCELED))
+    late = OrderUpdate("ETH-USDT", 1_000_009.0, OrderState.FILLED, "OID-1")
+    assert order.update_with_order_update(late) is True
+    assert order.current_state == OrderState.FILLED
+
+
+@pytest.mark.unit
+def test_filled_to_completed_transition_is_applied() -> None:
+    order = _make_order()
+    order.update_with_order_update(_order_update(OrderState.FILLED))
+    done = OrderUpdate("ETH-USDT", 1_000_009.0, OrderState.COMPLETED, "OID-1")
+    assert order.update_with_order_update(done) is True
+    assert order.current_state == OrderState.COMPLETED
+    assert order.last_update_timestamp == 1_000_009.0
+
+
+@pytest.mark.unit
+def test_filled_order_still_processes_trade_fills() -> None:
+    order = _make_order(amount=Decimal("2"))
+    order.update_with_order_update(_order_update(OrderState.FILLED))
+    assert order.update_with_trade_update(_trade_update("T1")) is True
+    assert order.executed_amount_base == Decimal("1.0")
+
+
+@pytest.mark.unit
+def test_from_json_preserves_subclass_type() -> None:
+    order = PerpetualDerivativeInFlightOrder(
+        client_order_id="OID-P",
+        trading_pair="ETH-USDT",
+        order_type=OrderType.LIMIT,
+        trade_type=TradeType.BUY,
+        amount=Decimal("1"),
+        creation_timestamp=1_000_000.0,
+        price=Decimal("2000"),
+        position=PositionAction.OPEN,
+    )
+    restored = PerpetualDerivativeInFlightOrder.from_json(order.to_json())
+    assert type(restored) is PerpetualDerivativeInFlightOrder
+    assert restored == order
+    assert type(InFlightOrder.from_json(order.to_json())) is InFlightOrder
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core matches a foreign fill when both exchange ids are None
+def test_trade_update_with_foreign_client_id_and_no_exchange_ids_does_not_match() -> None:
+    order = _make_order(amount=Decimal("1"))
+    foreign = _trade_update("T9", client_order_id="OTHER", exchange_order_id=None)
+    assert order.exchange_order_id is None
+    assert order.update_with_trade_update(foreign) is False
+    assert order.order_fills == {}
+    assert order.executed_amount_base == Decimal("0")
+    assert not order.completely_filled_event.is_set()
+
+
+@pytest.mark.unit
+def test_trade_update_matched_by_exchange_id_only() -> None:
+    order = _make_order(amount=Decimal("2"))
+    order.update_exchange_order_id("EX-42")
+    update = _trade_update("T5", client_order_id="OTHER", exchange_order_id="EX-42")
+    assert order.update_with_trade_update(update) is True
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # COMPLETED is protected against reopening but is not is_done (as core)
+def test_completed_is_sticky_but_not_done() -> None:
+    order = _make_order(amount=Decimal("2"))
+    order.update_with_order_update(_order_update(OrderState.FILLED))
+    to_completed = OrderUpdate("ETH-USDT", 1_000_009.0, OrderState.COMPLETED, "OID-1")
+    assert order.update_with_order_update(to_completed) is True
+    stamp = order.last_update_timestamp
+    for stale in (OrderState.OPEN, OrderState.PARTIALLY_FILLED, OrderState.PENDING_CANCEL):
+        late = OrderUpdate("ETH-USDT", 2_000_000.0, stale, "OID-1")
+        assert order.update_with_order_update(late) is False
+        assert order.current_state == OrderState.COMPLETED
+        assert order.last_update_timestamp == stamp
+    assert order.is_done is False  # upstream parity: amount not reached, COMPLETED not in is_done
+
+
+@pytest.mark.unit
+@pytest.mark.divergence  # core is last-write-wins; the ignored update's exchange id is adopted
+async def test_ignored_update_still_adopts_first_exchange_id() -> None:
+    order = _make_order()
+    assert order.update_with_order_update(_order_update(OrderState.CANCELED)) is True
+    stamp = order.last_update_timestamp
+    late = OrderUpdate("ETH-USDT", 9_999_999.0, OrderState.OPEN, "OID-1", "EX-LATE")
+    order.update_with_order_update(late)
+    assert order.exchange_order_id == "EX-LATE"
+    assert order.current_state == OrderState.CANCELED
+    assert order.last_update_timestamp == stamp
+    assert await asyncio.wait_for(order.get_exchange_order_id(), timeout=1) == "EX-LATE"
+
+
+@pytest.mark.unit
+def test_ignored_update_does_not_overwrite_existing_exchange_id() -> None:
+    order = _make_order()
+    order.update_exchange_order_id("EX-1")
+    order.update_with_order_update(_order_update(OrderState.CANCELED))
+    late = OrderUpdate("ETH-USDT", 9_999_999.0, OrderState.OPEN, "OID-1", "EX-2")
+    order.update_with_order_update(late)
+    assert order.exchange_order_id == "EX-1"

@@ -64,8 +64,6 @@ py312 = { features = ["py312", "dev"], solve-group = "py312" }
 
 [tool.pixi.tasks]
 test = "pytest tests/"
-test-unit = "pytest tests/unit/"
-test-integration = "pytest tests/integration/"
 lint = "ruff check data_type_primitives tests"
 format = "ruff format data_type_primitives tests"
 format-check = "ruff format --check data_type_primitives tests"

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal  # noqa: TC003  (pydantic needs it at runtime)
 
 from pydantic import BaseModel, ConfigDict, field_validator
+
+from .common import to_decimal
 
 
 class TrailingStop(BaseModel):
@@ -24,7 +26,7 @@ class TrailingStop(BaseModel):
     @field_validator("activation_price_pct", "trailing_delta_pct", mode="before")
     @classmethod
     def _validate_positive(cls, v: object) -> Decimal:
-        val = Decimal(str(v))
+        val = to_decimal(v)
         if val < 0:
             msg = "TrailingStop values must be non-negative"
             raise ValueError(msg)
@@ -38,8 +40,8 @@ class TrailingStop(BaseModel):
             msg = f"Expected format 'activation,delta', got '{s}'"
             raise ValueError(msg)
         return cls(
-            activation_price_pct=Decimal(parts[0].strip()),
-            trailing_delta_pct=Decimal(parts[1].strip()),
+            activation_price_pct=to_decimal(parts[0].strip()),
+            trailing_delta_pct=to_decimal(parts[1].strip()),
         )
 
     def to_string(self) -> str:
