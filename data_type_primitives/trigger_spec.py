@@ -6,12 +6,12 @@ interpret the spec.
 
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal  # noqa: TC003  (pydantic needs it at runtime)
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from .common import OrderType
+from .common import OrderType, to_decimal
 
 
 class TriggerKind(StrEnum):
@@ -29,10 +29,6 @@ class TriggerReference(StrEnum):
     MARK = "mark"
     INDEX = "index"
     BID_ASK = "bid_ask"
-
-
-def _to_decimal(v: object) -> Decimal:
-    return Decimal(str(v))
 
 
 def _check_amount(kind: TriggerKind, amount: Decimal, label: str) -> None:
@@ -65,7 +61,7 @@ class TrailSpec(BaseModel):
     @field_validator("distance", mode="before")
     @classmethod
     def _coerce_distance(cls, v: object) -> Decimal:
-        return _to_decimal(v)
+        return to_decimal(v)
 
     @model_validator(mode="after")
     def _validate(self) -> TrailSpec:
@@ -96,7 +92,7 @@ class TriggerSpec(BaseModel):
     @field_validator("value", mode="before")
     @classmethod
     def _coerce_value(cls, v: object) -> Decimal:
-        return _to_decimal(v)
+        return to_decimal(v)
 
     @model_validator(mode="after")
     def _validate(self) -> TriggerSpec:

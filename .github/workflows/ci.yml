@@ -45,13 +45,15 @@ jobs:
     env:
       # Capture untrusted ref into environment variable before use in shell
       HEAD_REF: ${{ github.head_ref }}
+      HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      BASE_REPO: ${{ github.repository }}
     steps:
       - name: Check source branch
         run: |
-          if [ "$HEAD_REF" != "development" ]; then
-            echo "PRs to main must come from development branch"
-            echo "   Source: $HEAD_REF"
-            echo "   Expected: development"
+          if [ "$HEAD_REF" != "development" ] || [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "PRs to main must come from the development branch of this repository"
+            echo "   Source: $HEAD_REPO:$HEAD_REF"
+            echo "   Expected: $BASE_REPO:development"
             exit 1
           fi
           echo "PR from development to main - allowed"
@@ -60,15 +62,20 @@ jobs:
     name: "CI Success"
     runs-on: ubuntu-latest
     permissions: {}
-    needs: [ci]
+    needs: [ci, branch-policy]
     if: always()
     steps:
       - name: Check CI status
         env:
           CI_RESULT: ${{ needs.ci.result }}
+          BRANCH_POLICY_RESULT: ${{ needs.branch-policy.result }}
         run: |
           if [ "$CI_RESULT" != "success" ]; then
             echo "CI failed"
+            exit 1
+          fi
+          if [ "$BRANCH_POLICY_RESULT" != "success" ] && [ "$BRANCH_POLICY_RESULT" != "skipped" ]; then
+            echo "Branch policy failed"
             exit 1
           fi
           echo "CI passed"
