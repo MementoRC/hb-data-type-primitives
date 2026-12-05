@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.13.4](https://github.com/MementoRC/hb-data-type-primitives/compare/v0.13.3...v0.13.4) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ci:** apply round-3 fail-closed release tag step ([fa28d1a](https://github.com/MementoRC/hb-data-type-primitives/commit/fa28d1a7c4ec637a9e69a405e912432b353b7e0c))
+* **ci:** harden promoted-release tagging per review ([078e5e1](https://github.com/MementoRC/hb-data-type-primitives/commit/078e5e1974c35d8c2e2d9507264a9186d44b77eb))
+* **ci:** harden the main-only release tagging step ([0effeeb](https://github.com/MementoRC/hb-data-type-primitives/commit/0effeeb63cae22671a88e162bb9f5530914be672))
+* **ci:** harden the main-only release tagging step ([3acc989](https://github.com/MementoRC/hb-data-type-primitives/commit/3acc989f0fdaf18a3f15c271ec708c7d0e58cd17))
+* **ci:** match release PR title by suffix when relabelling ([88a036f](https://github.com/MementoRC/hb-data-type-primitives/commit/88a036fbfd0749d30771fe8ce4d238de79968346))
+* **ci:** tag releases on main via gh release create ([5e0e833](https://github.com/MementoRC/hb-data-type-primitives/commit/5e0e833495a165da456df3b7cb6e75d769defacb))
+* **ci:** tag releases on main via gh release create ([2319dae](https://github.com/MementoRC/hb-data-type-primitives/commit/2319daeced85b288624d724e91369dc2c735ddd9))
+* **ci:** tag the development parent of the promotion merge ([a7b1cd8](https://github.com/MementoRC/hb-data-type-primitives/commit/a7b1cd8054517e4cdd7e8776be2d621b68935808))
+* **ci:** tag the development parent of the promotion merge ([00036c3](https://github.com/MementoRC/hb-data-type-primitives/commit/00036c3a305e0b49799cb18225d21d9b9dd1c25a))
+
 ## [0.13.3](https://github.com/MementoRC/hb-data-type-primitives/compare/v0.13.2...v0.13.3) (2026-12-03)
 
 
