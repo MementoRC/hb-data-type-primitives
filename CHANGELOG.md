@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.3](https://github.com/MementoRC/hb-data-type-primitives/compare/v0.13.2...v0.13.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* address [#91](https://github.com/MementoRC/hb-data-type-primitives/issues/91) Copilot review and [#87](https://github.com/MementoRC/hb-data-type-primitives/issues/87) findings for 0.13.3 ([#93](https://github.com/MementoRC/hb-data-type-primitives/issues/93)) ([be7bf1e](https://github.com/MementoRC/hb-data-type-primitives/commit/be7bf1e3c282624ff9e9b9aa3f1faf85930a5aa8))
+
 ## [0.13.2](https://github.com/MementoRC/hb-data-type-primitives/compare/v0.13.1...v0.13.2) (2026-12-01)
 
 
